@@ -1,0 +1,144 @@
+"""Simple ROS 2 bridge node for Arduino Mega 2560 (1 encoder + 1 ultrasonic + 1 IMU)."""
+
+import math
+import serial
+
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import TransformStamped
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Imu, Range
+from tf2_ros import TransformBroadcaster
+
+
+class BridgeNode(Node):
+    def __init__(self):
+        super().__init__('arduino_bridge')
+
+        # --- Hardware & robot parameters ---
+        self.declare_parameter('serial_port', '/dev/ttyACM0')
+        self.declare_parameter('baud_rate', 115200)
+        self.declare_parameter('wheel_radius', 0.033)   # meters
+        self.declare_parameter('ticks_per_rev', 360.0)  # ticks per wheel rev
+
+        port = self.get_parameter('serial_port').value
+        baud = self.get_parameter('baud_rate').value
+        wheel_radius = self.get_parameter('wheel_radius').value
+        self.m_per_tick = (2.0 * math.pi * wheel_radius) / self.get_parameter('ticks_per_rev').value
+
+        # Publishers & TF
+        self.imu_pub = self.create_publisher(Imu, 'imu/data_raw', 10)
+        self.range_pub = self.create_publisher(Range, 'ultrasonic', 10)
+        self.odom_pub = self.create_publisher(Odometry, 'odom', 10)
+        self.tf_pub = TransformBroadcaster(self)
+
+        # Odometry state (encoder distance + IMU gyro yaw)
+        self.x = 0.0
+        self.y = 0.0
+        self.yaw = 0.0
+        self.prev_enc = None
+        self.prev_time = self.get_clock().now()
+
+        self.ser = serial.Serial(port, baud, timeout=0.05)
+        self.get_logger().info(f'Reading Arduino Mega on {port} @ {baud}')
+        self.create_timer(0.01, self.read_serial)
+
+    def read_serial(self):
+        line = self.ser.readline().decode('ascii', errors='ignore').strip()
+        if not line:
+            return
+        parts = line.split(',')
+        if len(parts) != 8:
+            return
+        try:
+            enc = int(parts[0])
+            dist_m = float(parts[1])
+            ax, ay, az, gx, gy, gz = [float(v) for v in parts[2:]]
+        except ValueError:
+            return
+
+        now = self.get_clock().now()
+        dt = (now - self.prev_time).nanoseconds * 1e-9
+        self.prev_time = now
+        stamp = now.to_msg()
+
+        # 1. Publish Ultrasonic (/ultrasonic)
+        rng = Range()
+        rng.header.stamp = stamp
+        rng.header.frame_id = 'ultrasonic_link'
+        rng.radiation_type = Range.ULTRASOUND
+        rng.field_of_view = 0.26  # ~15 deg
+        rng.min_range = 0.02
+        rng.max_range = 4.0
+        rng.range = max(rng.min_range, min(dist_m, rng.max_range))
+        self.range_pub.publish(rng)
+
+        # 2. Publish IMU (/imu/data_raw)
+        imu = Imu()
+        imu.header.stamp = stamp
+        imu.header.frame_id = 'imu_link'
+        imu.orientation_covariance[0] = -1.0
+        imu.linear_acceleration.x = ax
+        imu.linear_acceleration.y = ay
+        imu.linear_acceleration.z = az
+        imu.angular_velocity.x = gx
+        imu.angular_velocity.y = gy
+        imu.angular_velocity.z = gz
+        self.imu_pub.publish(imu)
+
+        # 3. Compute odometry (1 encoder for ds + IMU gyro gz for heading)
+        if self.prev_enc is None:
+            self.prev_enc = enc
+            return
+
+        ds = (enc - self.prev_enc) * self.m_per_tick
+        self.prev_enc = enc
+        dtheta = gz * dt if dt > 1e-4 else 0.0
+
+        self.x += ds * math.cos(self.yaw + 0.5 * dtheta)
+        self.y += ds * math.sin(self.yaw + 0.5 * dtheta)
+        self.yaw = math.atan2(math.sin(self.yaw + dtheta), math.cos(self.yaw + dtheta))
+
+        vx = ds / dt if dt > 1e-4 else 0.0
+        qz, qw = math.sin(0.5 * self.yaw), math.cos(0.5 * self.yaw)
+
+        # 4. Publish Odometry (/odom)
+        odom = Odometry()
+        odom.header.stamp = stamp
+        odom.header.frame_id = 'odom'
+        odom.child_frame_id = 'base_link'
+        odom.pose.pose.position.x = self.x
+        odom.pose.pose.position.y = self.y
+        odom.pose.pose.orientation.z = qz
+        odom.pose.pose.orientation.w = qw
+        odom.twist.twist.linear.x = vx
+        odom.twist.twist.angular.z = gz
+        self.odom_pub.publish(odom)
+
+        # 5. Publish TF (odom -> base_link)
+        t = TransformStamped()
+        t.header.stamp = stamp
+        t.header.frame_id = 'odom'
+        t.child_frame_id = 'base_link'
+        t.transform.translation.x = self.x
+        t.transform.translation.y = self.y
+        t.transform.rotation.z = qz
+        t.transform.rotation.w = qw
+        self.tf_pub.sendTransform(t)
+
+
+def main():
+    rclpy.init()
+    node = BridgeNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.ser.close()
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

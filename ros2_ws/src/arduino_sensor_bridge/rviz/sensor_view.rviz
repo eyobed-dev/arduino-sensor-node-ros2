@@ -1,0 +1,47 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: Grid
+      Plane Cell Count: 20
+      Cell Size: 0.5
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+      Show Axes: true
+      Show Names: true
+      Marker Scale: 0.3
+    - Class: rviz_default_plugins/Odometry
+      Enabled: true
+      Name: Odometry
+      Topic:
+        Value: /odom
+      Keep: 200
+      Shape:
+        Value: Arrow
+        Shaft Length: 0.12
+        Shaft Radius: 0.015
+        Head Length: 0.05
+        Head Radius: 0.03
+    - Class: rviz_default_plugins/Range
+      Enabled: true
+      Name: Ultrasonic
+      Topic:
+        Value: /ultrasonic
+      Color: 25; 255; 0
+      Alpha: 0.5
+  Global Options:
+    Fixed Frame: odom
+    Frame Rate: 30
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 3.0
+      Pitch: 0.9
+      Yaw: 0.785
