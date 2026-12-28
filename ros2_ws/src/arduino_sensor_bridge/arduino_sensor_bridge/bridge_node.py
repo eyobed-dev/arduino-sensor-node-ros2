@@ -20,7 +20,7 @@ class BridgeNode(Node):
         self.declare_parameter('serial_port', '/dev/ttyACM0')
         self.declare_parameter('baud_rate', 115200)
         self.declare_parameter('wheel_radius', 0.033)   # meters
-        self.declare_parameter('ticks_per_rev', 360.0)  # ticks per wheel rev
+        self.declare_parameter('ticks_per_rev', 768.0)  # Nexus Robot 16002 (12 PPR * 64:1)
 
         port = self.get_parameter('serial_port').value
         baud = self.get_parameter('baud_rate').value

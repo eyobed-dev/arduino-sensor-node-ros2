@@ -13,7 +13,7 @@ def generate_launch_description():
                 'serial_port': '/dev/ttyACM0',
                 'baud_rate': 115200,
                 'wheel_radius': 0.033,
-                'ticks_per_rev': 360.0,
+                'ticks_per_rev': 768.0,  # Nexus Robot 16002: 12 PPR * 64:1 gear ratio
             }],
         ),
         Node(
