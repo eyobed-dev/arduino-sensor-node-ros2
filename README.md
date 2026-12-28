@@ -6,9 +6,9 @@ Minimal 2-file bridge: **Arduino Mega 2560** (1 encoder + 1 ultrasonic + 1 IMU) 
 | Signal | Mega Pin |
 | :--- | :--- |
 | Encoder A / B | `D2` / `D4` |
-| Ultrasonic TRIG / ECHO | `D8` / `D9` |
-| IMU (Pololu MinIMU-9 v5) SDA / SCL | `D20` / `D21` |
-| Power (VCC/VIN & GND) | `5V` / `GND` (MinIMU-9 v5 has onboard 3.3V regulator) |
+| Ultrasonic (Devantech SRF08, `0x70`) SDA / SCL | `D20` / `D21` (shared I2C bus) |
+| IMU (Pololu MinIMU-9 v5, `0x6B`) SDA / SCL | `D20` / `D21` (shared I2C bus) |
+| Power (VCC/VIN & GND) | `5V` / `GND` |
 
 ## 2. Flash Arduino Mega
 1. In Arduino IDE, install the **`LSM6`** library by **Pololu** (*Sketch → Include Library → Manage Libraries*).

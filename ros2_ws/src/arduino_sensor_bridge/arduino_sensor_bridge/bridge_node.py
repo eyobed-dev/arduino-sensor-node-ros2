@@ -72,8 +72,8 @@ class BridgeNode(Node):
         rng.header.frame_id = 'ultrasonic_link'
         rng.radiation_type = Range.ULTRASOUND
         rng.field_of_view = 0.26  # ~15 deg
-        rng.min_range = 0.02
-        rng.max_range = 4.0
+        rng.min_range = 0.03      # SRF08 min range: 3 cm
+        rng.max_range = 6.0       # SRF08 max range: 6 m
         if dist_m < 0.0 or dist_m > rng.max_range:
             rng.range = float('inf')
         else:

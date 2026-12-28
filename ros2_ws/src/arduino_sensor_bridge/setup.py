@@ -16,9 +16,9 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-    maintainer='Robotics Team',
-    maintainer_email='team@university.edu',
-    description='Simple ROS 2 bridge for Arduino Mega 2560 (1 encoder + 1 ultrasonic + 1 IMU).',
+    maintainer='The team',
+    maintainer_email='xnuriey00@fit.vutbr.cz',
+    description='The greatest ROBa project of 2026.',
     license='MIT',
     entry_points={
         'console_scripts': [

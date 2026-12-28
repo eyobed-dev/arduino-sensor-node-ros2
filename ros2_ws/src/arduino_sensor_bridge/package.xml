@@ -3,8 +3,8 @@
 <package format="3">
   <name>arduino_sensor_bridge</name>
   <version>0.1.0</version>
-  <description>Simple ROS 2 bridge for Arduino Mega 2560 (1 encoder + 1 ultrasonic + 1 IMU).</description>
-  <maintainer email="team@university.edu">Robotics Team</maintainer>
+  <description>The greatest ROBa project of 2026.</description>
+  <maintainer email="xnuriey00@fit.vutbr.cz">The team</maintainer>
   <license>MIT</license>
 
   <exec_depend>rclpy</exec_depend>

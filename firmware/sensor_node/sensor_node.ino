@@ -3,8 +3,8 @@
 // ============================================================================
 // Reads:
 //   1. One quadrature wheel encoder  (Channel A -> D2, Channel B -> D4)
-//   2. One HC-SR04 ultrasonic sensor (TRIG -> D8, ECHO -> D9)
-//   3. One Pololu MinIMU-9 v5 IMU    (SDA -> D20, SCL -> D21, VIN -> 5V, GND -> GND)
+//   2. One Devantech SRF08 ultrasonic (I2C: SDA -> D20, SCL -> D21, 5V, GND)
+//   3. One Pololu MinIMU-9 v5 IMU     (I2C: SDA -> D20, SCL -> D21, VIN -> 5V, GND)
 //
 // Required Arduino Library:
 //   - "LSM6" by Pololu (install via Arduino IDE -> Sketch -> Include Library -> Manage Libraries)
@@ -20,8 +20,12 @@
 const int ENCODER_PIN_A = 2;   // Hardware interrupt pin INT4 on Arduino Mega 2560
 const int ENCODER_PIN_B = 4;   // Direction pin for quadrature encoder
 
-const int ULTRASONIC_TRIG_PIN = 8;
-const int ULTRASONIC_ECHO_PIN = 9;
+// --- Devantech SRF08 Ultrasonic (I2C) ---
+// Default 8-bit address in SRF08 datasheet is 0xE0 -> 7-bit Arduino Wire address is 0x70
+const uint8_t SRF08_ADDR = 0x70;
+const uint8_t SRF08_CMD_REG = 0x00;
+const uint8_t SRF08_RANGE_REG = 0x02;
+const uint8_t SRF08_CMD_CM = 0x51;  // Start ranging in centimeters
 
 // --- Pololu LSM6 IMU object ---
 LSM6 imu;
@@ -39,7 +43,7 @@ const float GRAVITY_M_S2 = 9.80665;
 const float ACCEL_RAW_TO_M_S2 = 0.000061 * GRAVITY_M_S2;
 const float GYRO_RAW_TO_RAD_S = 0.00875 * DEG_TO_RAD;  // DEG_TO_RAD is built into Arduino
 
-// --- Timing (70 ms > 60 ms HC-SR04 echo settle rule) ---
+// --- Timing (70 ms > 65 ms SRF08 ranging time, completely non-blocking!) ---
 const unsigned long PUBLISH_INTERVAL_MS = 70;
 unsigned long lastPublishTimeMs = 0;
 
@@ -55,25 +59,35 @@ void onEncoderPulse() {
 }
 
 // ============================================================================
-// Helper: measure obstacle distance in meters using the HC-SR04 ultrasonic
-// Returns -1.0 on timeout (out of range / open space / disconnected ECHO)
+// SRF08 Helpers: trigger a new measurement, and read the finished result
 // ============================================================================
-float readUltrasonicDistanceMeters() {
-  digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
-  delayMicroseconds(2);
-  digitalWrite(ULTRASONIC_TRIG_PIN, HIGH);
-  delayMicroseconds(10);
-  digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
+void triggerSrf08() {
+  Wire.beginTransmission(SRF08_ADDR);
+  Wire.write(SRF08_CMD_REG);
+  Wire.write(SRF08_CMD_CM);
+  Wire.endTransmission();
+}
 
-  // Timeout after 25,000 us (~4.29 m max)
-  unsigned long echoDurationUs = pulseIn(ULTRASONIC_ECHO_PIN, HIGH, 25000);
-
-  if (echoDurationUs == 0) {
-    return -1.0;  // Sentinel: out of range (Pi maps this to +inf per REP-117)
+float readSrf08Meters() {
+  Wire.beginTransmission(SRF08_ADDR);
+  Wire.write(SRF08_RANGE_REG);
+  if (Wire.endTransmission(false) != 0) {
+    return -1.0;  // I2C error
   }
 
-  float distanceMeters = (echoDurationUs * 0.000343) / 2.0;
-  return distanceMeters;
+  if (Wire.requestFrom(SRF08_ADDR, (uint8_t)2) != 2) {
+    return -1.0;
+  }
+
+  uint8_t highByte = Wire.read();
+  uint8_t lowByte  = Wire.read();
+  uint16_t rangeCm = ((uint16_t)highByte << 8) | lowByte;
+
+  if (rangeCm == 0) {
+    return -1.0;  // Out of range / no echo (Pi maps this to +inf per REP-117)
+  }
+
+  return rangeCm / 100.0;
 }
 
 // ============================================================================
@@ -106,9 +120,9 @@ void calibrateGyroBias() {
 void setup() {
   Serial.begin(115200);
   Wire.begin();
-  Wire.setWireTimeout(3000, true);  // 3 ms timeout + auto-reset prevents I2C lockup if a wire comes loose
+  Wire.setWireTimeout(3000, true);  // 3 ms timeout + auto-reset prevents I2C lockup
 
-  // Initialize the Pololu MinIMU-9 v5 (LSM6DS33)
+  // Initialize the Pololu MinIMU-9 v5 (LSM6DS33 at 0x6B)
   if (imu.init()) {
     imu.enableDefault();
     imuReady = true;
@@ -122,11 +136,8 @@ void setup() {
   pinMode(ENCODER_PIN_B, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(ENCODER_PIN_A), onEncoderPulse, RISING);
 
-  // Set up ultrasonic pins
-  pinMode(ULTRASONIC_TRIG_PIN, OUTPUT);
-  digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
-  pinMode(ULTRASONIC_ECHO_PIN, INPUT);
-
+  // Trigger the first SRF08 ping so it is ready 70 ms later
+  triggerSrf08();
   lastPublishTimeMs = millis();
 }
 
@@ -145,7 +156,7 @@ void loop() {
   long currentEncoderTicks = encoderTicks;
   interrupts();
 
-  // Read IMU right away (before ultrasonic pulseIn) so encoder & IMU share the same timestamp
+  // Read IMU values in SI units (leave as NAN if IMU failed to initialize)
   float accelX = NAN, accelY = NAN, accelZ = NAN;
   float gyroX  = NAN, gyroY  = NAN, gyroZ  = NAN;
 
@@ -159,8 +170,9 @@ void loop() {
     gyroZ  = (imu.g.z * GYRO_RAW_TO_RAD_S) - gyroBiasZ;
   }
 
-  // Read ultrasonic distance last (pulseIn can block up to 25 ms)
-  float ultrasonicMeters = readUltrasonicDistanceMeters();
+  // Read the SRF08 ping triggered 70 ms ago, then start the next ping (zero blocking!)
+  float ultrasonicMeters = readSrf08Meters();
+  triggerSrf08();
 
   // Send 9 values: t_ms,enc,dist_m,ax,ay,az,gx,gy,gz
   Serial.print(currentTimeMs);
