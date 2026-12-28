@@ -36,12 +36,13 @@ class BridgeNode(Node):
         self.angle_pub = self.create_publisher(Float32, 'motor/angle_deg', 10)
         self.tf_pub = TransformBroadcaster(self)
 
-        # Odometry state (encoder distance + IMU gyro yaw)
+        # Odometry & timing state (dt computed from Arduino's t_ms clock)
         self.x = 0.0
         self.y = 0.0
         self.yaw = 0.0
         self.prev_enc = None
-        self.prev_time = self.get_clock().now()
+        self.prev_t_ms = None
+        self.imu_warned = False
 
         self.ser = serial.Serial(port, baud, timeout=0.05)
         self.get_logger().info(f'Reading Arduino Mega on {port} @ {baud}')
@@ -52,21 +53,20 @@ class BridgeNode(Node):
         if not line:
             return
         parts = line.split(',')
-        if len(parts) != 8:
+        if len(parts) != 10:
             return
         try:
-            enc = int(parts[0])
-            dist_m = float(parts[1])
-            ax, ay, az, gx, gy, gz = [float(v) for v in parts[2:]]
+            t_ms = int(parts[0])
+            enc = int(parts[1])
+            dist_m = float(parts[2])
+            imu_ok = int(parts[3]) == 1
+            ax, ay, az, gx, gy, gz = [float(v) for v in parts[4:]]
         except ValueError:
             return
 
-        now = self.get_clock().now()
-        dt = (now - self.prev_time).nanoseconds * 1e-9
-        self.prev_time = now
-        stamp = now.to_msg()
+        stamp = self.get_clock().now().to_msg()
 
-        # 1. Publish Ultrasonic (/ultrasonic)
+        # 1. Publish Ultrasonic (/ultrasonic) — REP-117: -1.0 sentinel -> +inf
         rng = Range()
         rng.header.stamp = stamp
         rng.header.frame_id = 'ultrasonic_link'
@@ -74,46 +74,67 @@ class BridgeNode(Node):
         rng.field_of_view = 0.26  # ~15 deg
         rng.min_range = 0.02
         rng.max_range = 4.0
-        rng.range = max(rng.min_range, min(dist_m, rng.max_range))
+        if dist_m < 0.0 or dist_m > rng.max_range:
+            rng.range = float('inf')
+        else:
+            rng.range = max(rng.min_range, dist_m)
         self.range_pub.publish(rng)
 
-        # 2. Publish IMU (/imu/data_raw)
-        imu = Imu()
-        imu.header.stamp = stamp
-        imu.header.frame_id = 'imu_link'
-        imu.orientation_covariance[0] = -1.0
-        imu.linear_acceleration.x = ax
-        imu.linear_acceleration.y = ay
-        imu.linear_acceleration.z = az
-        imu.angular_velocity.x = gx
-        imu.angular_velocity.y = gy
-        imu.angular_velocity.z = gz
-        self.imu_pub.publish(imu)
+        # 2. Publish IMU (/imu/data_raw) ONLY when IMU is healthy
+        if imu_ok:
+            self.imu_warned = False
+            imu = Imu()
+            imu.header.stamp = stamp
+            imu.header.frame_id = 'imu_link'
+            imu.orientation_covariance[0] = -1.0
+            imu.linear_acceleration.x = ax
+            imu.linear_acceleration.y = ay
+            imu.linear_acceleration.z = az
+            imu.angular_velocity.x = gx
+            imu.angular_velocity.y = gy
+            imu.angular_velocity.z = gz
+            self.imu_pub.publish(imu)
+        elif not self.imu_warned:
+            self.get_logger().error('IMU not detected on Arduino (imu_ok=0) — not publishing /imu/data_raw!')
+            self.imu_warned = True
 
-        # 3. Compute motor RPM, shaft angle (deg), and odometry (encoder ds + IMU gyro gz)
-        if self.prev_enc is None:
+        # 3. Compute exact dt from Arduino's millisecond clock
+        if self.prev_t_ms is None or self.prev_enc is None:
+            self.prev_t_ms = t_ms
             self.prev_enc = enc
             return
+
+        dt_ms = t_ms - self.prev_t_ms
+        if dt_ms <= 0 or dt_ms > 2000:
+            # Handle Arduino reset / clock wrap cleanly
+            self.prev_t_ms = t_ms
+            self.prev_enc = enc
+            return
+
+        dt = dt_ms / 1000.0
+        self.prev_t_ms = t_ms
 
         d_ticks = enc - self.prev_enc
         self.prev_enc = enc
 
-        rpm = ((d_ticks / self.ticks_per_rev) / dt) * 60.0 if dt > 1e-4 else 0.0
+        # 4. Publish motor RPM and cumulative shaft angle (deg)
+        rpm = ((d_ticks / self.ticks_per_rev) / dt) * 60.0
         angle_deg = (enc / self.ticks_per_rev) * 360.0
         self.rpm_pub.publish(Float32(data=float(rpm)))
         self.angle_pub.publish(Float32(data=float(angle_deg)))
 
+        # 5. Integrate odometry (encoder ds + IMU gyro gz when healthy)
         ds = d_ticks * self.m_per_tick
-        dtheta = gz * dt if dt > 1e-4 else 0.0
+        dtheta = (gz * dt) if imu_ok else 0.0
 
         self.x += ds * math.cos(self.yaw + 0.5 * dtheta)
         self.y += ds * math.sin(self.yaw + 0.5 * dtheta)
         self.yaw = math.atan2(math.sin(self.yaw + dtheta), math.cos(self.yaw + dtheta))
 
-        vx = ds / dt if dt > 1e-4 else 0.0
+        vx = ds / dt
         qz, qw = math.sin(0.5 * self.yaw), math.cos(0.5 * self.yaw)
 
-        # 4. Publish Odometry (/odom)
+        # 6. Publish Odometry (/odom)
         odom = Odometry()
         odom.header.stamp = stamp
         odom.header.frame_id = 'odom'
@@ -123,10 +144,10 @@ class BridgeNode(Node):
         odom.pose.pose.orientation.z = qz
         odom.pose.pose.orientation.w = qw
         odom.twist.twist.linear.x = vx
-        odom.twist.twist.angular.z = gz
+        odom.twist.twist.angular.z = gz if imu_ok else 0.0
         self.odom_pub.publish(odom)
 
-        # 5. Publish TF (odom -> base_link)
+        # 7. Publish TF (odom -> base_link)
         t = TransformStamped()
         t.header.stamp = stamp
         t.header.frame_id = 'odom'

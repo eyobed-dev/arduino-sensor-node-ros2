@@ -9,8 +9,8 @@
 // Required Arduino Library:
 //   - "LSM6" by Pololu (install via Arduino IDE -> Sketch -> Include Library -> Manage Libraries)
 //
-// Sends one CSV line over USB Serial every 50 ms (20 Hz) at 115200 baud:
-//   enc,dist_m,ax,ay,az,gx,gy,gz
+// Sends one CSV line over USB Serial every 70 ms (~14 Hz) at 115200 baud:
+//   t_ms,enc,dist_m,imu_ok,ax,ay,az,gx,gy,gz
 // ============================================================================
 
 #include <Wire.h>
@@ -39,8 +39,8 @@ const float GRAVITY_M_S2 = 9.80665;
 const float ACCEL_RAW_TO_M_S2 = 0.000061 * GRAVITY_M_S2;
 const float GYRO_RAW_TO_RAD_S = 0.00875 * DEG_TO_RAD;  // DEG_TO_RAD is built into Arduino
 
-// --- Timing ---
-const unsigned long PUBLISH_INTERVAL_MS = 50;  // 50 ms = 20 Hz
+// --- Timing (70 ms > 60 ms HC-SR04 echo settle rule) ---
+const unsigned long PUBLISH_INTERVAL_MS = 70;
 unsigned long lastPublishTimeMs = 0;
 
 // --- Encoder tick counter (volatile because it changes inside an interrupt) ---
@@ -56,24 +56,22 @@ void onEncoderPulse() {
 
 // ============================================================================
 // Helper: measure obstacle distance in meters using the HC-SR04 ultrasonic
+// Returns -1.0 on timeout (out of range / open space / disconnected ECHO)
 // ============================================================================
 float readUltrasonicDistanceMeters() {
-  // Send a clean 10-microsecond trigger pulse
   digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
   delayMicroseconds(2);
   digitalWrite(ULTRASONIC_TRIG_PIN, HIGH);
   delayMicroseconds(10);
   digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
 
-  // Measure echo pulse width in microseconds (timeout after 25,000 us ~ 4.3 m)
+  // Timeout after 25,000 us (~4.29 m max)
   unsigned long echoDurationUs = pulseIn(ULTRASONIC_ECHO_PIN, HIGH, 25000);
 
   if (echoDurationUs == 0) {
-    // No echo received within timeout -> report max range (4.0 meters)
-    return 4.0;
+    return -1.0;  // Sentinel: out of range (Pi maps this to +inf per REP-117)
   }
 
-  // Speed of sound is ~0.000343 meters/microsecond; divide by 2 for round trip
   float distanceMeters = (echoDurationUs * 0.000343) / 2.0;
   return distanceMeters;
 }
@@ -87,11 +85,11 @@ void calibrateGyroBias() {
   float sumY = 0.0;
   float sumZ = 0.0;
 
-  for (int i = 0; i < NUM_SAMPLES; i = i + 1) {
+  for (int i = 0; i < NUM_SAMPLES; i++) {
     imu.read();
-    sumX = sumX + (imu.g.x * GYRO_RAW_TO_RAD_S);
-    sumY = sumY + (imu.g.y * GYRO_RAW_TO_RAD_S);
-    sumZ = sumZ + (imu.g.z * GYRO_RAW_TO_RAD_S);
+    sumX += imu.g.x * GYRO_RAW_TO_RAD_S;
+    sumY += imu.g.y * GYRO_RAW_TO_RAD_S;
+    sumZ += imu.g.z * GYRO_RAW_TO_RAD_S;
     delay(5);
   }
 
@@ -133,10 +131,7 @@ void setup() {
 // ============================================================================
 void loop() {
   unsigned long currentTimeMs = millis();
-  unsigned long elapsedMs = currentTimeMs - lastPublishTimeMs;
-
-  // Wait until 50 ms have passed since the last packet
-  if (elapsedMs < PUBLISH_INTERVAL_MS) {
+  if (currentTimeMs - lastPublishTimeMs < PUBLISH_INTERVAL_MS) {
     return;
   }
   lastPublishTimeMs = currentTimeMs;
@@ -146,19 +141,17 @@ void loop() {
   long currentEncoderTicks = encoderTicks;
   interrupts();
 
-  // Read ultrasonic distance in meters
+  // Read ultrasonic distance in meters (-1.0 if out of range)
   float ultrasonicMeters = readUltrasonicDistanceMeters();
 
-  // Read IMU values in SI units
-  float accelX = 0.0;
-  float accelY = 0.0;
-  float accelZ = 9.81;
-  float gyroX  = 0.0;
-  float gyroY  = 0.0;
-  float gyroZ  = 0.0;
+  // Read IMU values in SI units (only if IMU initialized successfully)
+  int imuOk = 0;
+  float accelX = 0.0, accelY = 0.0, accelZ = 0.0;
+  float gyroX  = 0.0, gyroY  = 0.0, gyroZ  = 0.0;
 
   if (imuReady) {
     imu.read();
+    imuOk  = 1;
     accelX = imu.a.x * ACCEL_RAW_TO_M_S2;
     accelY = imu.a.y * ACCEL_RAW_TO_M_S2;
     accelZ = imu.a.z * ACCEL_RAW_TO_M_S2;
@@ -167,10 +160,14 @@ void loop() {
     gyroZ  = (imu.g.z * GYRO_RAW_TO_RAD_S) - gyroBiasZ;
   }
 
-  // Send all 8 values as one comma-separated line to the Raspberry Pi
+  // Send 10 values: t_ms,enc,dist_m,imu_ok,ax,ay,az,gx,gy,gz
+  Serial.print(currentTimeMs);
+  Serial.print(",");
   Serial.print(currentEncoderTicks);
   Serial.print(",");
   Serial.print(ultrasonicMeters, 3);
+  Serial.print(",");
+  Serial.print(imuOk);
   Serial.print(",");
   Serial.print(accelX, 3);
   Serial.print(",");
