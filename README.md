@@ -29,6 +29,8 @@ ros2 launch arduino_sensor_bridge bringup.launch.py
 - `/ultrasonic` (`sensor_msgs/Range`) — live distance cone in RViz2
 - `/imu/data_raw` (`sensor_msgs/Imu`) — accel (`m/s²`) & gyro (`rad/s`)
 - `/odom` (`nav_msgs/Odometry`) — 2D pose from encoder distance + IMU gyro yaw
+- `/motor/rpm` (`std_msgs/Float32`) — wheel speed in RPM
+- `/motor/angle_deg` (`std_msgs/Float32`) — cumulative wheel angle in degrees
 - `/tf` — `odom → base_link`, `base_link → imu_link`, `base_link → ultrasonic_link`
 
 ## 5. Defense Backup (`ros2 bag`)

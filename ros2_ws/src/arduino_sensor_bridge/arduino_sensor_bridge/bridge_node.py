@@ -8,6 +8,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, Range
+from std_msgs.msg import Float32
 from tf2_ros import TransformBroadcaster
 
 
@@ -24,12 +25,15 @@ class BridgeNode(Node):
         port = self.get_parameter('serial_port').value
         baud = self.get_parameter('baud_rate').value
         wheel_radius = self.get_parameter('wheel_radius').value
-        self.m_per_tick = (2.0 * math.pi * wheel_radius) / self.get_parameter('ticks_per_rev').value
+        self.ticks_per_rev = self.get_parameter('ticks_per_rev').value
+        self.m_per_tick = (2.0 * math.pi * wheel_radius) / self.ticks_per_rev
 
         # Publishers & TF
         self.imu_pub = self.create_publisher(Imu, 'imu/data_raw', 10)
         self.range_pub = self.create_publisher(Range, 'ultrasonic', 10)
         self.odom_pub = self.create_publisher(Odometry, 'odom', 10)
+        self.rpm_pub = self.create_publisher(Float32, 'motor/rpm', 10)
+        self.angle_pub = self.create_publisher(Float32, 'motor/angle_deg', 10)
         self.tf_pub = TransformBroadcaster(self)
 
         # Odometry state (encoder distance + IMU gyro yaw)
@@ -86,13 +90,20 @@ class BridgeNode(Node):
         imu.angular_velocity.z = gz
         self.imu_pub.publish(imu)
 
-        # 3. Compute odometry (1 encoder for ds + IMU gyro gz for heading)
+        # 3. Compute motor RPM, shaft angle (deg), and odometry (encoder ds + IMU gyro gz)
         if self.prev_enc is None:
             self.prev_enc = enc
             return
 
-        ds = (enc - self.prev_enc) * self.m_per_tick
+        d_ticks = enc - self.prev_enc
         self.prev_enc = enc
+
+        rpm = ((d_ticks / self.ticks_per_rev) / dt) * 60.0 if dt > 1e-4 else 0.0
+        angle_deg = (enc / self.ticks_per_rev) * 360.0
+        self.rpm_pub.publish(Float32(data=float(rpm)))
+        self.angle_pub.publish(Float32(data=float(angle_deg)))
+
+        ds = d_ticks * self.m_per_tick
         dtheta = gz * dt if dt > 1e-4 else 0.0
 
         self.x += ds * math.cos(self.yaw + 0.5 * dtheta)
