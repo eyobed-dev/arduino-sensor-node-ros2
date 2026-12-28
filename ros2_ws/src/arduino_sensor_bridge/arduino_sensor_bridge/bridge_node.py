@@ -44,14 +44,19 @@ class BridgeNode(Node):
         self.prev_t_ms = None
         self.imu_warned = False
 
-        self.ser = serial.Serial(port, baud, timeout=0.05)
+        self.ser = serial.Serial(port, baud, timeout=0.01)
+        self.ser.reset_input_buffer()  # Discard partial bytes from Arduino reset
         self.get_logger().info(f'Reading Arduino Mega on {port} @ {baud}')
         self.create_timer(0.01, self.read_serial)
 
     def read_serial(self):
-        line = self.ser.readline().decode('ascii', errors='ignore').strip()
-        if not line:
-            return
+        # Drain all complete lines currently waiting so stale packets never pile up
+        while self.ser.in_waiting > 0:
+            line = self.ser.readline().decode('ascii', errors='ignore').strip()
+            if line:
+                self._process_line(line)
+
+    def _process_line(self, line: str):
         parts = line.split(',')
         if len(parts) != 9:
             return
@@ -62,7 +67,7 @@ class BridgeNode(Node):
             ax, ay, az, gx, gy, gz = [float(v) for v in parts[3:]]
         except ValueError:
             return
-        imu_ok = not any(math.isnan(v) for v in (ax, ay, az, gx, gy, gz))
+        imu_ok = all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz))
 
         stamp = self.get_clock().now().to_msg()
 
