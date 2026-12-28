@@ -106,6 +106,7 @@ void calibrateGyroBias() {
 void setup() {
   Serial.begin(115200);
   Wire.begin();
+  Wire.setWireTimeout(3000, true);  // 3 ms timeout + auto-reset prevents I2C lockup if a wire comes loose
 
   // Initialize the Pololu MinIMU-9 v5 (LSM6DS33)
   if (imu.init()) {
@@ -144,10 +145,7 @@ void loop() {
   long currentEncoderTicks = encoderTicks;
   interrupts();
 
-  // Read ultrasonic distance in meters (-1.0 if out of range)
-  float ultrasonicMeters = readUltrasonicDistanceMeters();
-
-  // Read IMU values in SI units (leave as NAN if IMU failed to initialize)
+  // Read IMU right away (before ultrasonic pulseIn) so encoder & IMU share the same timestamp
   float accelX = NAN, accelY = NAN, accelZ = NAN;
   float gyroX  = NAN, gyroY  = NAN, gyroZ  = NAN;
 
@@ -160,6 +158,9 @@ void loop() {
     gyroY  = (imu.g.y * GYRO_RAW_TO_RAD_S) - gyroBiasY;
     gyroZ  = (imu.g.z * GYRO_RAW_TO_RAD_S) - gyroBiasZ;
   }
+
+  // Read ultrasonic distance last (pulseIn can block up to 25 ms)
+  float ultrasonicMeters = readUltrasonicDistanceMeters();
 
   // Send 9 values: t_ms,enc,dist_m,ax,ay,az,gx,gy,gz
   Serial.print(currentTimeMs);
