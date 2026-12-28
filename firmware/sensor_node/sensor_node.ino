@@ -10,7 +10,7 @@
 //   - "LSM6" by Pololu (install via Arduino IDE -> Sketch -> Include Library -> Manage Libraries)
 //
 // Sends one CSV line over USB Serial every 70 ms (~14 Hz) at 115200 baud:
-//   t_ms,enc,dist_m,imu_ok,ax,ay,az,gx,gy,gz
+//   t_ms,enc,dist_m,ax,ay,az,gx,gy,gz (IMU fields are nan if IMU failed)
 // ============================================================================
 
 #include <Wire.h>
@@ -144,14 +144,12 @@ void loop() {
   // Read ultrasonic distance in meters (-1.0 if out of range)
   float ultrasonicMeters = readUltrasonicDistanceMeters();
 
-  // Read IMU values in SI units (only if IMU initialized successfully)
-  int imuOk = 0;
-  float accelX = 0.0, accelY = 0.0, accelZ = 0.0;
-  float gyroX  = 0.0, gyroY  = 0.0, gyroZ  = 0.0;
+  // Read IMU values in SI units (leave as NAN if IMU failed to initialize)
+  float accelX = NAN, accelY = NAN, accelZ = NAN;
+  float gyroX  = NAN, gyroY  = NAN, gyroZ  = NAN;
 
   if (imuReady) {
     imu.read();
-    imuOk  = 1;
     accelX = imu.a.x * ACCEL_RAW_TO_M_S2;
     accelY = imu.a.y * ACCEL_RAW_TO_M_S2;
     accelZ = imu.a.z * ACCEL_RAW_TO_M_S2;
@@ -160,14 +158,12 @@ void loop() {
     gyroZ  = (imu.g.z * GYRO_RAW_TO_RAD_S) - gyroBiasZ;
   }
 
-  // Send 10 values: t_ms,enc,dist_m,imu_ok,ax,ay,az,gx,gy,gz
+  // Send 9 values: t_ms,enc,dist_m,ax,ay,az,gx,gy,gz
   Serial.print(currentTimeMs);
   Serial.print(",");
   Serial.print(currentEncoderTicks);
   Serial.print(",");
   Serial.print(ultrasonicMeters, 3);
-  Serial.print(",");
-  Serial.print(imuOk);
   Serial.print(",");
   Serial.print(accelX, 3);
   Serial.print(",");

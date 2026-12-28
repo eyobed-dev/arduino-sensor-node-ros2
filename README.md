@@ -14,7 +14,7 @@ Minimal 2-file bridge: **Arduino Mega 2560** (1 encoder + 1 ultrasonic + 1 IMU) 
 1. In Arduino IDE, install the **`LSM6`** library by **Pololu** (*Sketch → Include Library → Manage Libraries*).
 2. Open `firmware/sensor_node/sensor_node.ino`, select **Arduino Mega 2560**, upload, and check Serial Monitor (`115200` baud) for:
 ```
-t_ms,enc,dist_m,imu_ok,ax,ay,az,gx,gy,gz
+t_ms,enc,dist_m,ax,ay,az,gx,gy,gz
 ```
 
 ## 3. Build & Run on Raspberry Pi 3B

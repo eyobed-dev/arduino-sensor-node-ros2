@@ -53,16 +53,16 @@ class BridgeNode(Node):
         if not line:
             return
         parts = line.split(',')
-        if len(parts) != 10:
+        if len(parts) != 9:
             return
         try:
             t_ms = int(parts[0])
             enc = int(parts[1])
             dist_m = float(parts[2])
-            imu_ok = int(parts[3]) == 1
-            ax, ay, az, gx, gy, gz = [float(v) for v in parts[4:]]
+            ax, ay, az, gx, gy, gz = [float(v) for v in parts[3:]]
         except ValueError:
             return
+        imu_ok = not any(math.isnan(v) for v in (ax, ay, az, gx, gy, gz))
 
         stamp = self.get_clock().now().to_msg()
 
