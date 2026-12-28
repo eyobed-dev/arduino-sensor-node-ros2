@@ -17,7 +17,7 @@
 #include <LSM6.h>
 
 // --- Pin definitions ---
-const int ENCODER_PIN_A = 2;   // Hardware interrupt pin INT0 on Arduino Mega
+const int ENCODER_PIN_A = 2;   // Hardware interrupt pin INT4 on Arduino Mega 2560
 const int ENCODER_PIN_B = 4;   // Direction pin for quadrature encoder
 
 const int ULTRASONIC_TRIG_PIN = 8;
@@ -81,21 +81,23 @@ float readUltrasonicDistanceMeters() {
 // ============================================================================
 void calibrateGyroBias() {
   const int NUM_SAMPLES = 200;
-  float sumX = 0.0;
-  float sumY = 0.0;
-  float sumZ = 0.0;
+  long sumX = 0;
+  long sumY = 0;
+  long sumZ = 0;
+
+  delay(100);  // Let gyro output settle after enableDefault()
 
   for (int i = 0; i < NUM_SAMPLES; i++) {
-    imu.read();
-    sumX += imu.g.x * GYRO_RAW_TO_RAD_S;
-    sumY += imu.g.y * GYRO_RAW_TO_RAD_S;
-    sumZ += imu.g.z * GYRO_RAW_TO_RAD_S;
+    imu.readGyro();
+    sumX += imu.g.x;
+    sumY += imu.g.y;
+    sumZ += imu.g.z;
     delay(5);
   }
 
-  gyroBiasX = sumX / NUM_SAMPLES;
-  gyroBiasY = sumY / NUM_SAMPLES;
-  gyroBiasZ = sumZ / NUM_SAMPLES;
+  gyroBiasX = ((float)sumX / NUM_SAMPLES) * GYRO_RAW_TO_RAD_S;
+  gyroBiasY = ((float)sumY / NUM_SAMPLES) * GYRO_RAW_TO_RAD_S;
+  gyroBiasZ = ((float)sumZ / NUM_SAMPLES) * GYRO_RAW_TO_RAD_S;
 }
 
 // ============================================================================
@@ -121,6 +123,7 @@ void setup() {
 
   // Set up ultrasonic pins
   pinMode(ULTRASONIC_TRIG_PIN, OUTPUT);
+  digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
   pinMode(ULTRASONIC_ECHO_PIN, INPUT);
 
   lastPublishTimeMs = millis();
