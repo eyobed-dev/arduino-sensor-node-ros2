@@ -8,13 +8,14 @@ High-level data flow:
     /ultrasonic         /imu/data_raw            /odom            /motor/rpm &      /tf
   (sensor_msgs/Range) (sensor_msgs/Imu)   (nav_msgs/Odometry)    /motor/angle_deg  (odom->base_link)
 
-Expected serial CSV line format (9 comma-separated values per line):
-    t_ms,enc,dist_m,ax,ay,az,gx,gy,gz
-    - t_ms   : Arduino millis() timestamp [ms]
-    - enc    : Cumulative quadrature encoder ticks [counts]
-    - dist_m : Devantech SRF08 ultrasonic distance [m], or -1.0 if out of range / I2C error
-    - ax..az : Pololu MinIMU-9 v5 (LSM6DS33) linear acceleration [m/s^2] (nan if IMU failed)
-    - gx..gz : Pololu MinIMU-9 v5 (LSM6DS33) angular velocity [rad/s]    (nan if IMU failed)
+Expected serial CSV line format (10 comma-separated values per line):
+    t_ms,enc,dist_m,ax,ay,az,gx,gy,gz,yaw_rad
+    - t_ms    : Arduino millis() timestamp [ms]
+    - enc     : Cumulative quadrature encoder ticks [counts]
+    - dist_m  : Devantech SRF08 ultrasonic distance [m], or -1.0 if out of range / I2C error
+    - ax..az  : Pololu MinIMU-9 v5 (LSM6DS33) linear acceleration [m/s^2] (nan if IMU failed)
+    - gx..gz  : Pololu MinIMU-9 v5 (LSM6DS33) angular velocity [rad/s]    (nan if IMU failed)
+    - yaw_rad : Cumulative yaw integrated at 100 Hz on the Mega [rad]     (nan if IMU failed)
 """
 
 import math    # Trig (sin, cos, atan2), pi, and isfinite() checks
@@ -74,6 +75,7 @@ class BridgeNode(Node):
         self.yaw = 0.0           # Robot heading angle around +Z [rad] (+CCW)
         self.prev_enc = None     # Previous encoder tick count (None until first packet arrives)
         self.prev_t_ms = None    # Previous Arduino millis() timestamp (used to compute exact dt)
+        self.prev_yaw = None     # Previous 100 Hz cumulative yaw from Mega [rad]
         self.imu_warned = False  # Prevents spamming the console if the IMU is unplugged
 
         # ------------------------------------------------------------------
@@ -100,23 +102,23 @@ class BridgeNode(Node):
 
     def _process_line(self, line: str):
         """Parse one CSV line from the Mega, update odometry, and publish all ROS 2 messages."""
-        # Split on commas and verify we received all 9 expected fields
+        # Split on commas and verify we received all 10 expected fields
         parts = line.split(',')
-        if len(parts) != 9:
+        if len(parts) != 10:
             return
 
         # Convert text fields into numeric types; silently drop malformed/partial lines
         try:
-            t_ms = int(parts[0])                                        # Arduino clock [ms]
-            enc = int(parts[1])                                         # Cumulative encoder ticks
-            dist_m = float(parts[2])                                    # Ultrasonic range [m]
-            ax, ay, az, gx, gy, gz = [float(v) for v in parts[3:]]      # IMU accel & gyro (SI)
+            t_ms = int(parts[0])                                              # Arduino clock [ms]
+            enc = int(parts[1])                                               # Cumulative encoder ticks
+            dist_m = float(parts[2])                                          # Ultrasonic range [m]
+            ax, ay, az, gx, gy, gz, imu_yaw = [float(v) for v in parts[3:]]   # IMU accel, gyro, 100 Hz yaw
         except ValueError:
             return
 
-        # Verify all 6 IMU numbers are valid finite floats (rejects both NaN and +/-inf).
+        # Verify all 7 IMU numbers are valid finite floats (rejects both NaN and +/-inf).
         # The Arduino intentionally sends 'nan' if imu.init() failed on startup.
-        imu_ok = all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz))
+        imu_ok = all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz, imu_yaw))
 
         # Capture a single ROS 2 timestamp so all messages from this sensor frame stay synchronized
         stamp = self.get_clock().now().to_msg()
@@ -171,6 +173,7 @@ class BridgeNode(Node):
         if self.prev_t_ms is None or self.prev_enc is None:
             self.prev_t_ms = t_ms
             self.prev_enc = enc
+            self.prev_yaw = imu_yaw if imu_ok else None
             return
 
         # Using the Mega's own millis() clock eliminates Linux USB serial scheduling jitter.
@@ -179,6 +182,7 @@ class BridgeNode(Node):
             # Guard against Arduino reboot (t_ms jumped back to 0) or long cable disconnect (>2 s)
             self.prev_t_ms = t_ms
             self.prev_enc = enc
+            self.prev_yaw = imu_yaw if imu_ok else None
             return
 
         dt = dt_ms / 1000.0  # Convert milliseconds -> seconds
@@ -208,8 +212,16 @@ class BridgeNode(Node):
         # Forward arc distance traveled during dt [m]
         ds = d_ticks * self.m_per_tick
 
-        # Heading change during dt [rad] by integrating gyro Z angular velocity: dtheta = gz * dt
-        dtheta = (gz * dt) if imu_ok else 0.0
+        # Heading change during dt [rad] from the Mega's 100 Hz cumulative gyro integration.
+        # Because imu_yaw is cumulative (just like encoder ticks), a dropped serial packet
+        # will never lose heading!
+        if imu_ok and self.prev_yaw is not None:
+            dtheta = imu_yaw - self.prev_yaw
+            self.prev_yaw = imu_yaw
+        else:
+            dtheta = 0.0
+            if imu_ok:
+                self.prev_yaw = imu_yaw
 
         # Midpoint (2nd-order Runge-Kutta) pose integration (ROBa Lecture 6, Slide 45):
         # Projecting ds along the midpoint heading (yaw + dtheta/2) is much more accurate on

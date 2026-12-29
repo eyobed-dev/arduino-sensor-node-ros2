@@ -10,7 +10,8 @@
 //   - "LSM6" by Pololu (install via Arduino IDE -> Sketch -> Include Library -> Manage Libraries)
 //
 // Sends one CSV line over USB Serial every 70 ms (~14 Hz) at 115200 baud:
-//   t_ms,enc,dist_m,ax,ay,az,gx,gy,gz (IMU fields are nan if IMU failed)
+//   t_ms,enc,dist_m,ax,ay,az,gx,gy,gz,yaw_rad (IMU fields are nan if IMU failed)
+// Gyro Z is integrated at 100 Hz (every 10 ms) into cumulative yaw_rad.
 // ============================================================================
 
 #include <Wire.h>
@@ -43,9 +44,14 @@ const float GRAVITY_M_S2 = 9.80665;
 const float ACCEL_RAW_TO_M_S2 = 0.000061 * GRAVITY_M_S2;
 const float GYRO_RAW_TO_RAD_S = 0.00875 * DEG_TO_RAD;  // DEG_TO_RAD is built into Arduino
 
-// --- Timing (70 ms > 65 ms SRF08 ranging time, completely non-blocking!) ---
+// --- Timing ---
+// Gyro is integrated at 100 Hz (10 ms, matching LSM6DS33's 104 Hz default ODR).
+// Full packet + SRF08 ultrasonic cycle runs every 70 ms (> 65 ms SRF08 ranging time).
+const unsigned long GYRO_INTERVAL_MS    = 10;
 const unsigned long PUBLISH_INTERVAL_MS = 70;
+unsigned long lastGyroTimeMs    = 0;
 unsigned long lastPublishTimeMs = 0;
+float integratedYawRad          = 0.0;  // Cumulative heading angle [rad]
 
 // --- Encoder tick counter (volatile because it changes inside an interrupt) ---
 volatile long encoderTicks = 0;
@@ -138,6 +144,7 @@ void setup() {
 
   // Trigger the first SRF08 ping so it is ready 70 ms later
   triggerSrf08();
+  lastGyroTimeMs = millis();
   lastPublishTimeMs = millis();
 }
 
@@ -146,6 +153,17 @@ void setup() {
 // ============================================================================
 void loop() {
   unsigned long currentTimeMs = millis();
+
+  // 1. High-rate gyro integration (100 Hz / every 10 ms), decoupled from SRF08
+  if (imuReady && (currentTimeMs - lastGyroTimeMs >= GYRO_INTERVAL_MS)) {
+    float dtSec = (currentTimeMs - lastGyroTimeMs) / 1000.0;
+    lastGyroTimeMs = currentTimeMs;
+    imu.readGyro();
+    float gz = (imu.g.z * GYRO_RAW_TO_RAD_S) - gyroBiasZ;
+    integratedYawRad += gz * dtSec;
+  }
+
+  // 2. Publish full sensor frame + re-trigger SRF08 every 70 ms (~14 Hz)
   if (currentTimeMs - lastPublishTimeMs < PUBLISH_INTERVAL_MS) {
     return;
   }
@@ -159,6 +177,7 @@ void loop() {
   // Read IMU values in SI units (leave as NAN if IMU failed to initialize)
   float accelX = NAN, accelY = NAN, accelZ = NAN;
   float gyroX  = NAN, gyroY  = NAN, gyroZ  = NAN;
+  float yawOut = NAN;
 
   if (imuReady) {
     imu.read();
@@ -168,13 +187,14 @@ void loop() {
     gyroX  = (imu.g.x * GYRO_RAW_TO_RAD_S) - gyroBiasX;
     gyroY  = (imu.g.y * GYRO_RAW_TO_RAD_S) - gyroBiasY;
     gyroZ  = (imu.g.z * GYRO_RAW_TO_RAD_S) - gyroBiasZ;
+    yawOut = integratedYawRad;
   }
 
   // Read the SRF08 ping triggered 70 ms ago, then start the next ping (zero blocking!)
   float ultrasonicMeters = readSrf08Meters();
   triggerSrf08();
 
-  // Send 9 values: t_ms,enc,dist_m,ax,ay,az,gx,gy,gz
+  // Send 10 values: t_ms,enc,dist_m,ax,ay,az,gx,gy,gz,yaw_rad
   Serial.print(currentTimeMs);
   Serial.print(",");
   Serial.print(currentEncoderTicks);
@@ -191,5 +211,7 @@ void loop() {
   Serial.print(",");
   Serial.print(gyroY, 4);
   Serial.print(",");
-  Serial.println(gyroZ, 4);
+  Serial.print(gyroZ, 4);
+  Serial.print(",");
+  Serial.println(yawOut, 5);
 }
