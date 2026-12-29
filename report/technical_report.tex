@@ -1,0 +1,423 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage[margin=2.2cm]{geometry}
+\emergencystretch=2em
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,array,tabularx}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\usepackage[most]{tcolorbox}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+
+% --- Color palette (BUT FIT style) ---
+\definecolor{fitblue}{HTML}{005596}
+\definecolor{fitdark}{HTML}{00335B}
+\definecolor{trac}{HTML}{1B7A3D}
+\definecolor{rotc}{HTML}{B8292F}
+\definecolor{warm}{HTML}{C26A00}
+\definecolor{softbg}{HTML}{F4F7FA}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=fitdark,
+  urlcolor=fitblue,
+  citecolor=fitblue,
+  pdftitle={Arduino Sensor Node for ROS 2 - Technical Report},
+  pdfauthor={Eyobed Awel Nuri, Adar Otineo, Kapembwa Mupundu}
+}
+
+% --- Header & Footer ---
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small\color{gray} Robotics in English (ROBa) --- Technical Report}
+\rhead{\small\color{gray} Arduino Sensor Node for ROS 2}
+\cfoot{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% --- Callout boxes ---
+\newtcolorbox{keybox}[1][Key Engineering Decision]{
+  colback=softbg,
+  colframe=fitblue,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.8pt,
+  arc=3pt,
+  left=8pt,right=8pt,top=6pt,bottom=6pt
+}
+
+\newtcolorbox{eqbox}[1][Formulas]{
+  colback=white,
+  colframe=fitdark,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.8pt,
+  arc=3pt,
+  left=8pt,right=8pt,top=6pt,bottom=6pt
+}
+
+\title{%
+  \vspace{-1.6cm}
+  {\large\color{fitblue}\textbf{Brno University of Technology --- Faculty of Information Technology}}\\[3pt]
+  {\normalsize Robotics in English (ROBa) --- Project Technical Report}\\[10pt]
+  {\Huge\bfseries\color{fitdark} Arduino Sensor Node for ROS 2}\\[4pt]
+  {\large Real-Time Embedded Acquisition, Sensor Fusion Odometry, and RViz2 Visualization}
+}
+\author{
+  Eyobed Awel Nuri \quad\textbullet\quad Adar Otineo \quad\textbullet\quad Kapembwa Mupundu
+}
+\date{January 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+\vspace{-0.6cm}
+
+\begin{abstract}
+This report documents the design, implementation, and experimental verification of a modular \textbf{Arduino Sensor Node for ROS 2}. An \textbf{Arduino Mega 2560} acquires real-time data from three physical sensors---a \textbf{Nexus Robot 16002} DC gearmotor with quadrature encoder, a \textbf{Devantech SRF08} I$^2$C ultrasonic rangefinder, and a \textbf{Pololu MinIMU-9 v5} (LSM6DS33) 6-DoF inertial measurement unit---and streams timestamped SI-unit CSV frames over USB Serial to a \textbf{Raspberry Pi 3B} running Ubuntu Server 22.04 and \textbf{ROS 2 Humble}. A lightweight Python (\texttt{rclpy}) bridge node parses the stream, fuses wheel displacement with high-rate (100\,Hz) gyro integration via midpoint (RK2) dead-reckoning, and publishes standard ROS 2 topics (\texttt{/ultrasonic}, \texttt{/imu/data\_raw}, \texttt{/odom}, \texttt{/motor/rpm}, \texttt{/motor/angle\_deg}) alongside a full TF2 coordinate tree. Live visualization is performed on a networked laptop running RViz2 inside a ROS 2 Humble Docker container. Experimental verification against a 64.1\,s recorded \texttt{ros2 bag} (5,478 messages at 14.2\,Hz) confirms sub-millimeter encoder resolution, calibrated motor speed within 2\% of the datasheet no-load specification (123.9\,RPM vs.\ 120--126.6\,RPM), zero stationary gyro drift after startup bias calibration, and responsive obstacle cone rendering in RViz2.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+% =====================================================================
+\section{Introduction and Project Goals}
+% =====================================================================
+
+Modern mobile robots separate \emph{hard real-time hardware interfacing} (interrupt counting, low-level I$^2$C bus transactions, deterministic timing) from \emph{high-level robotics middleware} (coordinate frame management, visualization, logging, and planning). The objective of this project is to build a clean, reliable bridge between an Arduino microcontroller reading physical robot sensors and the \textbf{ROS 2} ecosystem running on a Raspberry Pi.
+
+\subsection{Functional Requirements}
+To meet course defense criteria, the implemented system fulfills four core requirements:
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Reliable real-time streaming:} Deterministic acquisition on the Arduino Mega 2560 and non-blocking USB Serial transport to the Raspberry Pi 3B without dropped or stale backlogs.
+  \item \textbf{Standard ROS 2 interfaces in SI units:} All published messages adhere to ROS Enhancement Proposals \textbf{REP-103} (meters, radians, seconds; $+X$ forward, $+Y$ left, $+Z$ up) and \textbf{REP-117} ($+\infty$ for out-of-range ultrasonic returns), carrying synchronized ROS 2 timestamps and consistent frame IDs.
+  \item \textbf{Physical sanity verification:} Measured wheel speed, rotation rate, gravity vector, and ultrasonic obstacle distance match physical ground truth and hardware datasheets.
+  \item \textbf{Live RViz2 demonstration and backup recording:} One-command startup on the Pi (\texttt{bringup.launch.py}), one-command RViz2 visualization on the laptop (\texttt{run\_rviz2.sh}), and a verified \texttt{ros2 bag} recording (\texttt{defense\_backup}) for repeatable offline replay.
+\end{enumerate}
+
+\subsection{Team Organization}
+The workload was divided across three modular tracks so every team member owns and can explain the end-to-end architecture during the defense:
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Embedded Firmware \& Hardware Interfacing:} Sensor wiring on Arduino Mega 2560, quadrature encoder ISR, I$^2$C SRF08 \& Pololu LSM6 integration, 100\,Hz gyro accumulation, and serial protocol.
+  \item \textbf{ROS 2 Middleware \& Odometry:} Raspberry Pi 3B setup with ROS 2 Humble, the \texttt{arduino\_sensor\_bridge} package, serial buffer draining, RPM/angle calculation, midpoint dead-reckoning, and TF2 broadcasting.
+  \item \textbf{Visualization, Verification \& Documentation:} Dockerized RViz2 setup (\texttt{sensor\_view.rviz}), physical calibration, \texttt{ros2 bag} capture/replay, telemetry analysis, and technical report.
+\end{itemize}
+
+% =====================================================================
+\section{System Architecture}
+% =====================================================================
+
+The system adopts a three-tier distributed architecture (Figure~\ref{fig:arch}) tailored to the compute and memory constraints of each device.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  >=Stealth,
+  node distance=0.8cm and 1.1cm,
+  box/.style={draw=#1, fill=#1!8, thick, rounded corners=4pt, align=center, font=\footnotesize, inner sep=6pt},
+  sens/.style={draw=fitdark, fill=softbg, thick, rounded corners=3pt, align=center, font=\scriptsize, inner sep=4pt, minimum width=3.1cm}
+]
+  % Sensors column
+  \node[sens] (enc) {\textbf{Nexus Robot 16002}\\Quadrature Encoder\\(\texttt{D2 INT4}, \texttt{D4})};
+  \node[sens, below=0.35cm of enc] (srf) {\textbf{Devantech SRF08}\\I$^2$C Ultrasonic (\texttt{0x70})\\(\texttt{SDA/SCL} near \texttt{AREF})};
+  \node[sens, below=0.35cm of srf] (imu) {\textbf{Pololu MinIMU-9 v5}\\LSM6DS33 IMU (\texttt{0x6B})\\(\texttt{D20 SDA}, \texttt{D21 SCL})};
+
+  % Arduino Mega
+  \node[box=fitblue, right=1.1cm of srf, minimum height=3.1cm, text width=2.8cm] (mega)
+    {\textbf{Arduino Mega 2560}\\[4pt]
+     {\scriptsize
+     \textbullet\ Encoder ISR (1$\times$)\\
+     \textbullet\ Gyro int.\ @ 100\,Hz\\
+     \textbullet\ Non-blocking SRF08\\
+     \textbullet\ 10-field CSV @ 14.3\,Hz}};
+
+  % Raspberry Pi 3B
+  \node[box=trac, right=1.3cm of mega, minimum height=3.1cm, text width=3.1cm] (rpi)
+    {\textbf{Raspberry Pi 3B}\\[3pt]
+     {\scriptsize
+     Ubuntu Server 22.04\\
+     ROS 2 Humble (\texttt{ros-base})\\[3pt]
+     \texttt{bridge\_node.py}\\
+     + 2$\times$ Static TF Nodes}};
+
+  % Laptop RViz2
+  \node[box=warm, right=1.2cm of rpi, minimum height=3.1cm, text width=2.6cm] (lap)
+    {\textbf{Linux Laptop}\\[3pt]
+     {\scriptsize
+     Docker Container\\
+     (\texttt{humble-desktop})\\[3pt]
+     \textbf{RViz2} Live View\\
+     (\texttt{--net=host})}};
+
+  % Arrows
+  \draw[->,thick,fitdark] (enc.east) -- (mega.west |- enc.east);
+  \draw[->,thick,fitdark] (srf.east) -- (mega.west);
+  \draw[->,thick,fitdark] (imu.east) -- (mega.west |- imu.east);
+
+  \draw[->,very thick,fitblue] (mega.east) -- node[above,font=\scriptsize\bfseries] {USB Serial} node[below,font=\tiny] {115200 baud} (rpi.west);
+  \draw[->,very thick,trac] (rpi.east) -- node[above,font=\scriptsize\bfseries] {ROS 2 DDS} node[below,font=\tiny] {Ethernet / Hotspot} (lap.west);
+\end{tikzpicture}}
+\caption{Three-tier system architecture separating deterministic sensor acquisition (Arduino Mega 2560), ROS 2 processing and odometry (Raspberry Pi 3B), and 3D visualization (Laptop RViz2).}
+\label{fig:arch}
+\end{figure}
+
+\begin{keybox}[Architectural Rationale]
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{USB Serial CSV over micro-ROS:} The ATmega2560 has 8\,KB of SRAM and is not natively supported by micro-ROS. A newline-delimited ASCII CSV stream at 115200\,baud uses negligible SRAM, completes transmission in $\approx 6$\,ms per packet, and can be inspected directly in Arduino Serial Monitor for immediate hardware debugging.
+  \item \textbf{Headless Raspberry Pi 3B + Remote RViz2:} The Raspberry Pi 3B has 1\,GB RAM and a 16\,GB SD card. Running \textbf{Ubuntu Server 22.04 LTS (64-bit)} with \texttt{ros-humble-ros-base} keeps RAM usage lightweight, while offloading OpenGL 3D rendering to RViz2 on a laptop inside a matching \texttt{osrf/ros:humble-desktop} Docker container (\texttt{--net=host}).
+  \item \textbf{Networking Constraint (University \texttt{eduroam}):} While the Pi 3B was configured via Netplan WPA2-Enterprise (\texttt{PEAP/MSCHAPV2}) to pull packages and Git updates over \texttt{eduroam}, university Wi-Fi enforces client isolation and blocks UDP multicast required by ROS 2 DDS discovery. Consequently, live ROS 2 streaming and RViz2 visualization run over a direct Ethernet link (\texttt{10.42.0.16}) or a 2.4\,GHz mobile hotspot.
+\end{itemize}
+\end{keybox}
+
+% =====================================================================
+\section{Hardware Selection and Wiring}
+% =====================================================================
+
+Table~\ref{tab:hw} summarizes the exact hardware components used in the final assembly, and Table~\ref{tab:wiring} documents the complete pin-to-pin wiring on the Arduino Mega 2560.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{} l l X @{}}
+\toprule
+\textbf{Component} & \textbf{Model} & \textbf{Key Specifications} \\
+\midrule
+Microcontroller & Arduino Mega 2560 & ATmega2560 (16\,MHz, 8\,KB SRAM), 6 hardware interrupts, dual internally bridged I$^2$C headers (\texttt{D20/D21} and \texttt{SDA/SCL} near \texttt{AREF}). \\
+\addlinespace
+Single-Board Computer & Raspberry Pi 3B & Quad-core ARM Cortex-A53, 1\,GB RAM, 16\,GB SD card, Ubuntu Server 22.04 LTS + ROS 2 Humble (\texttt{ros-base}). \\
+\addlinespace
+Motor + Encoder & Nexus Robot 16002 & Faulhaber 12\,V DC coreless motor, 64:1 gearbox (high static holding torque; externally powered), 12\,PPR encoder $\Rightarrow$ \textbf{768 ticks/rev} (1$\times$), rated 120\,RPM (126.6\,RPM no-load). \\
+\addlinespace
+Ultrasonic Sensor & Devantech SRF08 & I$^2$C interface (default 8-bit \texttt{0xE0} $\Rightarrow$ 7-bit \textbf{\texttt{0x70}}), range \textbf{0.03--6.0\,m}, beam width $\approx 55^\circ$ (\texttt{0.96\,rad}), 65\,ms ranging cycle, 5\,V supply. \\
+\addlinespace
+IMU & Pololu MinIMU-9 v5 & LSM6DS33 3-axis accel ($\pm 2g$, 0.061\,mg/LSB) + 3-axis gyro ($\pm 245^\circ$/s, 8.75\,mdps/LSB) at I$^2$C \textbf{\texttt{0x6B}}, 104\,Hz default ODR, onboard 3.3\,V regulator \& level shifters (5\,V tolerant \texttt{VIN}). \\
+\bottomrule
+\end{tabularx}
+\caption{Hardware bill of materials and verified datasheet specifications.}
+\label{tab:hw}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{} l l l X @{}}
+\toprule
+\textbf{Device} & \textbf{Sensor Pin} & \textbf{Mega 2560 Pin} & \textbf{Notes} \\
+\midrule
+Nexus Robot 16002 & Enc.\ Ch.\ A / B & \texttt{D2} (\texttt{INT4}) / \texttt{D4} & \texttt{INPUT\_PULLUP}; rising-edge ISR on \texttt{D2} \\
+Nexus Robot 16002 & Enc.\ VCC / GND & \texttt{5V} / \texttt{GND} & Motor \texttt{M+/M-} powered separately (12\,V DC) \\
+\addlinespace
+Pololu MinIMU-9 v5 & \texttt{SDA} / \texttt{SCL} & \texttt{D20} / \texttt{D21} & I$^2$C address \texttt{0x6B} (LSM6DS33) \\
+Pololu MinIMU-9 v5 & \texttt{VIN} / \texttt{GND} & \texttt{5V} / \texttt{GND} & Onboard regulator steps 5\,V $\to$ 3.3\,V \\
+\addlinespace
+Devantech SRF08 & \texttt{SDA} / \texttt{SCL} & \texttt{SDA/SCL} (\texttt{AREF}) & Internally shared I$^2$C bus; address \texttt{0x70} \\
+Devantech SRF08 & \texttt{5V} / \texttt{GND} & \texttt{5V} / \texttt{GND} & Uses extra 5\,V/GND header; no breadboard \\
+\bottomrule
+\end{tabularx}
+\caption{Complete Arduino Mega 2560 pinout. Exploiting the Mega's duplicate I$^2$C header and extra 5\,V/GND pins eliminates the need for an external breadboard.}
+\label{tab:wiring}
+\end{table}
+
+Because the Nexus Robot 16002 has a 64:1 planetary gearbox, its shaft cannot be back-driven by hand. Its motor power terminals (\texttt{M+}, \texttt{M-}) are driven from an external 12\,V DC supply (never from the Arduino 5\,V rail), while the optical/magnetic encoder logic operates cleanly on the Mega's 5\,V rail.
+
+% =====================================================================
+\section{Embedded Firmware Design (\texttt{sensor\_node.ino})}
+% =====================================================================
+
+The Mega 2560 firmware (\texttt{firmware/sensor\_node/sensor\_node.ino}) uses the official \textbf{Pololu \texttt{LSM6}} library alongside Arduino's built-in \texttt{Wire.h} library. Its design prioritizes deterministic timing, non-blocking I/O, and clean fault signaling.
+
+\subsection{Interrupt-Driven Quadrature Encoder Decoding}
+Encoder Channel~A is attached via \texttt{attachInterrupt()} using \texttt{digitalPinToInterrupt(2)} on the \texttt{RISING} edge. On each pulse, the ISR reads Channel~B (\texttt{D4}) to increment or decrement a \texttt{volatile long} tick counter (\texttt{encoderTicks}). Inside \texttt{loop()}, the 32-bit counter is copied atomically between \texttt{noInterrupts()} and \texttt{interrupts()} to prevent torn multi-byte reads on the 8-bit AVR CPU.
+
+\textbf{1$\times$ vs.\ 4$\times$ Decoding Tradeoff:} Counting only rising edges on Channel~A provides $12 \times 64 = 768$\,ticks/rev, yielding a linear resolution of:
+\[
+  \Delta s_{\text{tick}} = \frac{2\pi r}{N_{\text{ticks}}} = \frac{2\pi (0.033\,\text{m})}{768} \approx \mathbf{0.27\,\text{mm/tick}},
+\]
+and an RPM quantization of $\frac{1/768}{0.070}\times 60 \approx 1.12$\,RPM per 70\,ms frame. Because 0.27\,mm is already far smaller than gearbox backlash and wheel slip, 1$\times$ decoding avoids quadrupling the interrupt rate (from $\approx 1{,}590$\,Hz to $\approx 6{,}350$\,Hz at 124\,RPM), leaving ample CPU headroom on the 16\,MHz AVR for I$^2$C and Serial while keeping interrupt pins \texttt{D3}, \texttt{D18}, and \texttt{D19} free for future expansion.
+
+\subsection{Decoupled Dual-Rate Loop (100\,Hz Gyro vs.\ 14.3\,Hz SRF08)}
+A subtle accuracy pitfall arises when an IMU and an ultrasonic rangefinder share a single polling rate: the SRF08 requires at least \textbf{65\,ms} for acoustic echoes to settle, limiting ultrasonic polling to $\approx 14.3$\,Hz (70\,ms). Sampling the gyroscope at only 14.3\,Hz discards roughly 6 out of every 7 samples from the LSM6DS33's 104\,Hz output stream, introducing heading aliasing during quick turns.
+
+To solve this cleanly, \texttt{loop()} runs \textbf{two decoupled non-blocking \texttt{millis()} timers}:
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Fast Gyro Integration (10\,ms / 100\,Hz):} Calls \texttt{imu.readGyro()}, converts raw $g_z$ to rad/s using Arduino's built-in \texttt{DEG\_TO\_RAD}, subtracts the calibrated bias, and accumulates \texttt{integratedYawRad += gz * dtSec}. Because \texttt{integratedYawRad} is \emph{cumulative} (just like \texttt{encoderTicks}), a dropped serial packet never loses turn angle.
+  \item \textbf{Non-Blocking Ultrasonic \& Telemetry Publish (70\,ms / 14.3\,Hz):} Reads the 2-byte centimeter result from SRF08 register \texttt{0x02} (triggered 70\,ms earlier), immediately issues the next ranging command (\texttt{0x51} to register \texttt{0x00}), reads the full 6-DoF IMU snapshot, and emits one 10-field CSV line:
+  \begin{center}
+    \texttt{t\_ms,enc,dist\_m,ax,ay,az,gx,gy,gz,yaw\_rad}
+  \end{center}
+\end{enumerate}
+
+\subsection{Fault Handling and Startup Calibration}
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Automatic Gyro Bias Calibration:} In \texttt{setup()}, after \texttt{imu.enableDefault()} and a 100\,ms settle delay, \texttt{calibrateGyroBias()} sums 200 stationary \texttt{imu.readGyro()} readings ($\approx 1$\,s) in 32-bit \texttt{long} integers and computes \texttt{gyroBiasX/Y/Z}. Subtracting these offsets prevents stationary heading drift in RViz2.
+  \item \textbf{I$^2$C Bus Lockup Protection:} \texttt{Wire.setWireTimeout(3000, true)} configures a 3\,ms hardware timeout with automatic TWI reset so a loose jumper wire cannot freeze the firmware.
+  \item \textbf{Explicit Error Sentinels:} If \texttt{imu.init()} fails, the Mega outputs \texttt{NAN} for all IMU fields rather than fabricating zeros. If the SRF08 returns \texttt{0\,cm} (no echo) or an I$^2$C error, it outputs \texttt{-1.000}, avoiding any collision with valid ranges up to 6.0\,m.
+\end{itemize}
+
+% =====================================================================
+\section{ROS 2 Bridge Node and Odometry Math}
+% =====================================================================
+
+The ROS 2 package \texttt{arduino\_sensor\_bridge} (installed on the Pi 3B with \texttt{colcon build --symlink-install}) consists of a single Python node (\texttt{bridge\_node.py}) and a launch file (\texttt{bringup.launch.py}).
+
+\subsection{Serial Ingestion and Published ROS 2 Interfaces}
+On startup, \texttt{BridgeNode} opens \texttt{/dev/ttyACM0} with a short 10\,ms timeout and immediately calls \texttt{reset\_input\_buffer()} to flush partial bytes produced by the Arduino's USB auto-reset. A 100\,Hz timer runs \texttt{while self.ser.in\_waiting > 0:} to drain all queued lines so stale readings never accumulate if the Pi CPU briefly pauses. Each line is checked for 10 valid fields, and all IMU values are validated with \texttt{math.isfinite()} (rejecting both \texttt{NaN} and $\pm\infty$). Table~\ref{tab:topics} lists all published topics and Figure~\ref{fig:tf} shows the resulting TF2 tree.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{} l l l X @{}}
+\toprule
+\textbf{Topic} & \textbf{Message Type} & \textbf{Frame} & \textbf{Contents \& Standards} \\
+\midrule
+\texttt{/ultrasonic} & \texttt{sensor\_msgs/Range} & \texttt{ultrasonic\_link} & SRF08 distance (\texttt{0.03--6.0\,m}, FOV \texttt{0.96\,rad}); \texttt{-1.0} mapped to \texttt{+inf} per \textbf{REP-117}. \\
+\texttt{/imu/data\_raw} & \texttt{sensor\_msgs/Imu} & \texttt{imu\_link} & Linear accel ($\text{m/s}^2$) \& gyro ($\text{rad/s}$); \texttt{orientation\_covariance[0] = -1.0}. Suppressed if \texttt{NaN}. \\
+\texttt{/odom} & \texttt{nav\_msgs/Odometry} & \texttt{odom} $\to$ \texttt{base\_link} & 2D pose $(x, y, q_z, q_w)$ and twist $(v_x, \omega_z)$ in SI units (\textbf{REP-103}). \\
+\texttt{/motor/rpm} & \texttt{std\_msgs/Float32} & --- & Instantaneous output shaft speed in RPM. \\
+\texttt{/motor/angle\_deg} & \texttt{std\_msgs/Float32} & --- & Cumulative output shaft angle in degrees. \\
+\texttt{/tf}, \texttt{/tf\_static} & \texttt{tf2\_msgs/TFMessage} & Tree (Fig.~\ref{fig:tf}) & Dynamic \texttt{odom} $\to$ \texttt{base\_link} + static sensor mount offsets. \\
+\bottomrule
+\end{tabularx}
+\caption{ROS 2 topics and transforms published by \texttt{bringup.launch.py}.}
+\label{tab:topics}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  >=Stealth,
+  frm/.style={draw=fitdark, fill=softbg, thick, rounded corners=4pt, font=\footnotesize\ttfamily\bfseries, inner sep=5pt, minimum width=2.4cm}
+]
+  \node[frm, fill=fitblue!12] (odom) {odom};
+  \node[frm, right=2.4cm of odom, fill=trac!12] (base) {base\_link};
+  \node[frm, above right=0.55cm and 2.5cm of base] (imu) {imu\_link};
+  \node[frm, below right=0.55cm and 2.5cm of base] (us) {ultrasonic\_link};
+
+  \draw[->,very thick,fitblue] (odom) -- node[above,font=\scriptsize\bfseries] {Dynamic TF} node[below,font=\tiny] {\texttt{bridge\_node.py}} (base);
+  \draw[->,thick,fitdark,dashed] (base.east) -- node[above,sloped,font=\tiny] {Static $(0,\,0,\,0.05)\,\text{m}$} (imu.west);
+  \draw[->,thick,fitdark,dashed] (base.east) -- node[below,sloped,font=\tiny] {Static $(0.10,\,0,\,0.05)\,\text{m}$} (us.west);
+\end{tikzpicture}
+\caption{ROS 2 TF2 coordinate tree launched by \texttt{bringup.launch.py}.}
+\label{fig:tf}
+\end{figure}
+
+\subsection{Kinematics, RPM, and Midpoint Odometry Integration}
+Rather than relying on Linux serial arrival timestamps (which suffer from USB buffering and OS scheduling jitter), \texttt{bridge\_node.py} computes the exact time step $\Delta t$ from the Mega's millisecond clock (with a guard for $0 < \Delta t_{\text{ms}} \le 2000$ to survive Arduino resets):
+
+\begin{eqbox}[Odometry and Motor Kinematics (ROBa Lecture 6, Slide 45)]
+\begin{align}
+  \Delta t &= \frac{t_{\text{ms},k} - t_{\text{ms},k-1}}{1000}, &
+  \Delta e &= e_k - e_{k-1}, \\
+  \text{RPM} &= \frac{\Delta e / N_{\text{ticks}}}{\Delta t}\cdot 60, &
+  \alpha_{\text{deg}} &= \frac{e_k}{N_{\text{ticks}}}\cdot 360^\circ, \\
+  \Delta s &= \Delta e \cdot \frac{2\pi r}{N_{\text{ticks}}}, &
+  \Delta \theta &= \psi_{\text{imu},k} - \psi_{\text{imu},k-1}.
+\end{align}
+Using \textbf{midpoint (2nd-order Runge--Kutta) integration} along the chord heading $\psi_{k-1} + \frac{1}{2}\Delta\theta$:
+\begin{align}
+  x_k &= x_{k-1} + \Delta s \cos\!\left(\psi_{k-1} + \frac{\Delta\theta}{2}\right), \\
+  y_k &= y_{k-1} + \Delta s \sin\!\left(\psi_{k-1} + \frac{\Delta\theta}{2}\right), \\
+  \psi_k &= \operatorname{atan2}\!\bigl(\sin(\psi_{k-1} + \Delta\theta),\; \cos(\psi_{k-1} + \Delta\theta)\bigr) \in [-\pi, \pi].
+\end{align}
+Finally, the 2D heading $\psi_k$ is converted to a planar unit quaternion $(0,\,0,\,\sin(\psi_k/2),\,\cos(\psi_k/2))$ for \texttt{/odom} and \texttt{/tf}.
+\end{eqbox}
+
+% =====================================================================
+\section{Experimental Verification and Visualization}
+% =====================================================================
+
+End-to-end verification was performed with the Arduino Mega 2560 streaming live to the Raspberry Pi 3B (\texttt{10.42.0.16}) and visualized in real time on the laptop via \texttt{./run\_rviz2.sh}. A complete 64.13\,s demonstration run was captured with \texttt{ros2 bag record} into \texttt{defense\_backup}.
+
+\subsection{Recorded Bag Statistics and Quantitative Validation}
+Table~\ref{tab:bag} summarizes the recorded \texttt{defense\_backup} dataset (5,478 total messages). Every periodic topic sustained \textbf{14.22--14.25\,Hz} against the theoretical 70\,ms rate (14.29\,Hz), confirming $>99.5\%$ end-to-end delivery without serial buffer drops.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{} l r r X @{}}
+\toprule
+\textbf{Topic} & \textbf{Count} & \textbf{Rate} & \textbf{Verified Physical Behavior (64.13\,s run)} \\
+\midrule
+\texttt{/ultrasonic} & 912 & 14.22\,Hz & 887 finite readings (\texttt{0.05--0.50\,m}) + 25 \texttt{+inf} (REP-117) \\
+\texttt{/imu/data\_raw} & 914 & 14.25\,Hz & Stationary $g_z \approx 0.00$\,rad/s; live turns up to $\pm 2.9$\,rad/s \\
+\texttt{/motor/rpm} & 913 & 14.24\,Hz & Peak \textbf{126.1\,RPM} (steady $\approx 124$\,RPM vs.\ 120--126.6\,RPM spec) \\
+\texttt{/motor/angle\_deg} & 913 & 14.24\,Hz & Monotonic shaft integration with direction sign ($\pm$) \\
+\texttt{/odom} \& \texttt{/tf} & 912 & 14.22\,Hz & Synchronized 2D pose and dynamic \texttt{odom} $\to$ \texttt{base\_link} \\
+\texttt{/tf\_static} & 2 & Latched & \texttt{base\_link} $\to$ \texttt{imu\_link}, \texttt{base\_link} $\to$ \texttt{ultrasonic\_link} \\
+\bottomrule
+\end{tabularx}
+\caption{Summary of the 64.13\,s \texttt{defense\_backup} \texttt{ros2 bag} recording (5,478 total messages).}
+\label{tab:bag}
+\end{table}
+
+Figure~\ref{fig:telemetry} plots the raw time-series telemetry decoded directly from \texttt{defense\_backup\_0.db3}:
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Ultrasonic sanity check (top):} Steady background distance at $0.48$\,m with a crisp drop to $0.05$\,m at $t \approx 1$\,s as an obstacle enters the SRF08 beam.
+  \item \textbf{Motor/encoder sanity check (middle):} Remains at 0\,RPM until energized at $t \approx 10.5$\,s, then plateaus cleanly inside the Nexus Robot 16002 datasheet no-load band (120--126.6\,RPM, matching within $\approx 2\%$). Reversing motor polarity produced symmetric negative speeds (\texttt{-122.8\,RPM} calibrated).
+  \item \textbf{IMU sanity check (bottom):} Flat zero baseline during stationary windows ($0$--$25$\,s and $40$--$64$\,s) verifying startup gyro bias removal, with clear $\pm 2.9$\,rad/s peaks during manual rotation ($25$--$39$\,s).
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.88\textwidth]{figures/bag_telemetry.png}
+\caption{Experimental telemetry extracted from \texttt{defense\_backup\_0.db3} (64.1\,s, 5,478 ROS 2 messages). Motor RPM aligns with the Nexus Robot 16002 datasheet band (120--126.6\,RPM), ultrasonic detects a 5\,cm hand pass, and calibrated gyro $g_z$ shows zero stationary bias.}
+\label{fig:telemetry}
+\end{figure}
+
+\subsection{Live RViz2 Visualization}
+Figure~\ref{fig:rviz} shows the live RViz2 interface running on the laptop via \texttt{./run\_rviz2.sh} with pre-configured \texttt{sensor\_view.rviz} (including \texttt{MoveCamera}, \texttt{Interact}, and \texttt{FocusCamera} tools and \texttt{Target Frame: base\_link} for automatic camera tracking). All three visualization plugins (\textbf{TF}, \textbf{Odometry}, and \textbf{Range}) report \texttt{Status: Ok}.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.56\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{figures/rviz_live.jpg}
+  \caption{All RViz2 displays (\texttt{TF}, \texttt{/odom}, \texttt{/ultrasonic}) reporting \texttt{Status: Ok} during live Pi 3B streaming.}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.42\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{figures/rviz_cone.png}
+  \caption{3D ultrasonic range cone attached to \texttt{ultrasonic\_link} relative to \texttt{base\_link}.}
+\end{subfigure}
+\caption{Live RViz2 visualization streamed over the network from the Raspberry Pi 3B.}
+\label{fig:rviz}
+\end{figure}
+
+% =====================================================================
+\section{Limitations, Lessons Learned, and Future Work}
+% =====================================================================
+
+\begin{itemize}[leftmargin=*,itemsep=3pt]
+  \item \textbf{Long-Term Yaw Drift and Omission of Magnetometer:} Although 100\,Hz gyro integration and startup bias calibration eliminate short-term drift over multi-minute demonstrations, pure gyro integration slowly drifts over extended runs. The Pololu MinIMU-9 v5 includes an LIS3MDL 3-axis magnetometer (\texttt{0x1E}), which was intentionally left unused because indoor ferromagnetic structures and the nearby DC motor's permanent magnets severely distort uncalibrated magnetic fields. Future work can add 3D hard/soft-iron calibration or fuse absolute landmarks via an Extended Kalman Filter (ROBa Lecture~10).
+  \item \textbf{Single-Motor Benchtop Setup:} Because the current hardware rig has one high-gear-ratio motor and no motor driver, forward actuation is controlled externally and steering is supplied by rotating the platform. Adding an \textbf{L298N / TB6612FNG} H-bridge, a second encoder on \texttt{D3}/\texttt{D5}, and a \texttt{/cmd\_vel} subscriber in \texttt{bridge\_node.py} would extend this sensor node into a complete closed-loop differential-drive robot.
+  \item \textbf{Protocol Framing and Scaling:} For higher packet rates ($>50$\,Hz) or noisy environments, the ASCII CSV frame can be upgraded with an XOR checksum or switched to compact binary structs at 230400--500000\,baud.
+\end{itemize}
+
+% =====================================================================
+\section{Conclusion}
+% =====================================================================
+
+We successfully designed, implemented, and verified a clean, modular \textbf{Arduino Sensor Node for ROS 2}. By decoupling 100\,Hz gyroscope integration from the 14.3\,Hz non-blocking I$^2$C SRF08 ultrasonic cycle on an Arduino Mega 2560, computing exact Arduino-clocked midpoint odometry on a headless Raspberry Pi 3B, and visualizing live SI-unit topics and TF2 transforms in RViz2, the system satisfies every requirement of the project brief. All firmware, ROS 2 source code, RViz2 configuration, and the verified 64.1\,s \texttt{defense\_backup} recording are version-controlled at \url{https://github.com/eyobed-dev/arduino-sensor-node-ros2}.
+
+% =====================================================================
+\begin{thebibliography}{9}
+\bibitem{roba4} J.~Rozman, \emph{ROBa Lecture 4: Batteries, Effectors and Sensors} (Slides 38--43: IMU, Gyroscope, Encoders), FIT BUT, 2025.
+\bibitem{roba6} J.~Rozman, \emph{ROBa Lecture 6: Introduction to Mobile Robotics} (Slides 44--45: Differential Chassis Midpoint Odometry), FIT BUT, 2025.
+\bibitem{roba10} J.~Rozman, \emph{ROBa Lecture 10: Navigation and Localization} (Dead-Reckoning and Kalman Filtering), FIT BUT, 2025.
+\bibitem{rep103} ROS Enhancement Proposal 103: \emph{Standard Units of Measure and Coordinate Conventions}, \url{https://www.ros.org/reps/rep-0103.html}.
+\bibitem{rep117} ROS Enhancement Proposal 117: \emph{Informational Distance Measurements (\texttt{sensor\_msgs/Range})}, \url{https://www.ros.org/reps/rep-0117.html}.
+\bibitem{srf08} Robot Electronics / Devantech, \emph{SRF08 Ultra Sonic Range Finder Technical Specification} (I$^2$C \texttt{0xE0}/\texttt{0x70}, 3\,cm--6\,m, 65\,ms cycle).
+\bibitem{pololu} Pololu Robotics \& Electronics, \emph{MinIMU-9 v5 Gyro, Accelerometer, and Compass (LSM6DS33 and LIS3MDL Carrier)} and \texttt{pololu/lsm6-arduino} Library.
+\bibitem{nexus} Nexus Robot, \emph{16002 Faulhaber 12V DC Coreless Motor with 64:1 Gearbox and 12\,PPR Encoder Datasheet}.
+\end{thebibliography}
+
+\end{document}
