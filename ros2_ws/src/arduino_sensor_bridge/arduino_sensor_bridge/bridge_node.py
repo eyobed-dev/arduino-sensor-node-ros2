@@ -128,7 +128,7 @@ class BridgeNode(Node):
         rng.header.stamp = stamp
         rng.header.frame_id = 'ultrasonic_link'  # Matches static TF in bringup.launch.py
         rng.radiation_type = Range.ULTRASOUND    # 0 = ultrasound (vs. 1 = infrared)
-        rng.field_of_view = 0.26                 # Cone opening angle [rad] (~15 degrees)
+        rng.field_of_view = 0.96                 # Devantech SRF08 beam width [rad] (~55 degrees)
         rng.min_range = 0.03                     # Devantech SRF08 minimum measurable range: 3 cm
         rng.max_range = 6.0                      # Devantech SRF08 maximum measurable range: 6 m
 
