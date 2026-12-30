@@ -87,7 +87,7 @@ Pololu MinIMU-9 v5 & Acceleration and rotation speed & I$^2$C, address \texttt{0
 \end{tabularx}
 \end{center}
 
-Both I$^2$C sensors share the same two wires (SDA D20, SCL D21) because they have different addresses. The sensors use 5\,V from the Arduino. The motor has its own 12\,V supply.
+Both I$^2$C sensors share the same internal bus without a breadboard: the IMU uses \texttt{D20/D21} and the SRF08 uses the Mega's duplicate \texttt{SDA/SCL} header next to \texttt{AREF}. Both sensors use 5\,V from the Arduino; the motor has its own 12\,V supply.
 
 % =====================================================================
 \section{Project Structure}
@@ -103,8 +103,8 @@ The project has one part for each device. The ROS~2 package is called \texttt{ar
 \midrule
 Arduino & \texttt{sensor\_node.ino} & Reads the sensors and sends the data over USB \\
 \addlinespace
-Raspberry Pi & \texttt{bridge\_node.py} & Reads the USB data, calculates the position and publishes the topics \\
- & \texttt{bringup.launch.py} & Starts the bridge node and sets the sensor positions on the robot \\
+Raspberry Pi & \texttt{bridge\_node.py} & Reads USB data, computes odometry, publishes topics and TF frames \\
+ & \texttt{bringup.launch.py} & Starts \texttt{bridge\_node} with automatic respawn \\
  & \texttt{package.xml} & Lists the package details and the ROS~2 packages it needs \\
  & \texttt{setup.py}, \texttt{setup.cfg} & Define what is installed and where \\
  & \texttt{resource/}, \texttt{\_\_init\_\_.py} & Let ROS~2 and Python find the package \\
@@ -135,20 +135,42 @@ Errors are sent clearly instead of as false zeros: \texttt{-1} means no echo, an
 \section{ROS 2 Bridge Node}
 % =====================================================================
 
-The Python node \texttt{bridge\_node.py} reads each line, checks it, and publishes standard ROS~2 messages in SI units~\cite{rep103}:
+The Python node \texttt{bridge\_node.py} reads each line, checks it, and publishes standard ROS~2 messages in SI units~\cite{rep103,rep117}:
 
 \begin{center}
 \small
-\begin{tabular}{@{} l l @{}}
+\begin{tabularx}{\textwidth}{@{} l l l X @{}}
 \toprule
-\textbf{Topic} & \textbf{Content} \\
+\textbf{Topic} & \textbf{Type} & \textbf{Frame} & \textbf{Content} \\
 \midrule
-\texttt{/ultrasonic} & Distance in metres (infinity if nothing is detected) \\
-\texttt{/imu/data\_raw} & Acceleration and rotation speed \\
-\texttt{/motor/rpm}, \texttt{/motor/angle\_deg} & Wheel speed and total angle \\
-\texttt{/odom}, \texttt{/tf} & Estimated position and heading of the robot \\
+\texttt{/ultrasonic} & \texttt{sensor\_msgs/Range} & \texttt{ultrasonic\_link} & Distance in metres (\texttt{+inf} no echo, \texttt{-inf} $<3$\,cm, \texttt{NaN} I$^2$C error) \\
+\texttt{/imu/data\_raw} & \texttt{sensor\_msgs/Imu} & \texttt{imu\_link} & Linear acceleration and angular velocity \\
+\texttt{/motor/rpm} & \texttt{std\_msgs/Float32} & --- & Output shaft speed in RPM \\
+\texttt{/motor/angle\_deg} & \texttt{std\_msgs/Float32} & --- & Cumulative output shaft angle in degrees \\
+\texttt{/odom} & \texttt{nav\_msgs/Odometry} & \texttt{odom} $\to$ \texttt{base\_link} & 2D pose and velocity from wheel + gyro dead-reckoning \\
+\texttt{/tf}, \texttt{/tf\_static} & \texttt{tf2\_msgs/TFMessage} & TF tree & Dynamic robot pose and fixed sensor mount offsets \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
+\end{center}
+
+\subsection*{Coordinate Frames (TF2)}
+
+\texttt{bridge\_node.py} publishes a 4-frame TF2 tree so RViz2 and ROS~2 tools know where the robot and each sensor sit in 3D space:
+
+\begin{center}
+\begin{tikzpicture}[
+  >=Stealth,
+  frm/.style={draw=fitdark, fill=fitblue!7, thick, rounded corners=3pt, font=\footnotesize\ttfamily\bfseries, inner sep=5pt, minimum width=2.5cm}
+]
+  \node[frm] (odom) {odom};
+  \node[frm, right=2.6cm of odom] (base) {base\_link};
+  \node[frm, above right=0.5cm and 2.8cm of base] (imu) {imu\_link};
+  \node[frm, below right=0.5cm and 2.8cm of base] (us) {ultrasonic\_link};
+
+  \draw[->,very thick,fitblue] (odom) -- node[above,font=\scriptsize\bfseries] {dynamic (\texttt{/tf})} node[below,font=\scriptsize] {$(x,\,y,\,\theta)$ @ 14.3\,Hz} (base);
+  \draw[->,thick,dashed,fitdark] (base.east) -- node[above,sloped,font=\scriptsize] {static $(0,\,0,\,0.05)$\,m} (imu.west);
+  \draw[->,thick,dashed,fitdark] (base.east) -- node[below,sloped,font=\scriptsize] {static $(0.10,\,0,\,0.05)$\,m} (us.west);
+\end{tikzpicture}
 \end{center}
 
 \subsection*{Equations}
@@ -208,7 +230,9 @@ We recorded a 64-second run (5,478 messages) with \texttt{ros2 bag}:
   \item \textbf{Gyro:} about 0\,rad/s at rest, with clear peaks up to 2.9\,rad/s when turned by hand.
 \end{itemize}
 
-Motor speed is calculated from the recorded encoder ticks, using 768 ticks per revolution (Figure~\ref{fig:telemetry}). The run was made before the 100\,Hz gyro step was added.
+Motor speed in Figure~\ref{fig:telemetry} is rescaled from the recorded \texttt{/motor/rpm} topic to 768 ticks/rev (the initial bag was recorded before updating \texttt{ticks\_per\_rev} and adding 100\,Hz gyro integration; a fresh bag with the final setup is recorded for the defense).
+
+In RViz2 (\texttt{sensor\_view.rviz}), \texttt{Fixed Frame} is set to \texttt{odom} with the camera tracking \texttt{base\_link}, displaying the TF2 axes, the \texttt{/odom} arrow trail, and the 55$^\circ$ \texttt{/ultrasonic} range cone. For live 1D time-series curves of IMU angular velocity, ultrasonic distance, and motor RPM, \texttt{rqt\_plot} runs alongside RViz2 inside the same \texttt{humble-desktop} Docker image.
 
 \begin{figure}[htbp]
 \centering
@@ -241,6 +265,7 @@ The project connects three sensors to ROS~2 through a simple and reliable chain.
 
 \begin{thebibliography}{9}
 \bibitem{rep103} ROS Enhancement Proposal 103: \emph{Standard Units of Measure and Coordinate Conventions}. \url{https://www.ros.org/reps/rep-0103.html}
+\bibitem{rep117} ROS Enhancement Proposal 117: \emph{Informational Distance Measurements (\texttt{sensor\_msgs/Range})}. \url{https://www.ros.org/reps/rep-0117.html}
 \bibitem{roba6} J.~Rozman: \emph{ROBa Lecture 6: Introduction to Mobile Robotics} (slides 44--45, midpoint odometry). FIT BUT, 2025.
 \bibitem{srf08} Devantech / Robot Electronics: \emph{SRF08 Ultra Sonic Range Finder, Technical Specification}.
 \end{thebibliography}

@@ -16,12 +16,14 @@ Visualization Manager:
       Name: TF
       Show Axes: true
       Show Names: true
-      Marker Scale: 0.3
+      Marker Scale: 0.08
     - Class: rviz_default_plugins/Odometry
       Enabled: true
       Name: Odometry
       Topic:
         Value: /odom
+      Position Tolerance: 0.02
+      Angle Tolerance: 0.05
       Keep: 200
       Shape:
         Value: Arrow
@@ -47,6 +49,6 @@ Visualization Manager:
     Current:
       Class: rviz_default_plugins/Orbit
       Target Frame: base_link
-      Distance: 3.0
+      Distance: 1.0
       Pitch: 0.9
       Yaw: 0.785
