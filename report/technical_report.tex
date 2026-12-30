@@ -87,7 +87,14 @@ Pololu MinIMU-9 v5 & Acceleration and rotation speed & I$^2$C, address \texttt{0
 \end{tabularx}
 \end{center}
 
-Both I$^2$C sensors share the same internal bus without a breadboard: the IMU uses \texttt{D20/D21} and the SRF08 uses the Mega's duplicate \texttt{SDA/SCL} header next to \texttt{AREF}. Both sensors use 5\,V from the Arduino; the motor has its own 12\,V supply.
+Both I$^2$C sensors share the same internal bus without a breadboard: the IMU uses \texttt{D20/D21} and the SRF08 uses the Mega's duplicate \texttt{SDA/SCL} header next to \texttt{AREF}. Both sensors use 5\,V from the Arduino; the motor has its own 12\,V supply (Figure~\ref{fig:hardware}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.72\textwidth]{figures/hardware_setup.jpg}
+\caption{Benchtop hardware setup: Arduino Mega 2560, Raspberry Pi 3B, Pololu MinIMU-9 v5 (flat), Devantech SRF08 ultrasonic sensor, and Nexus Robot 16002 motor with encoder.}
+\label{fig:hardware}
+\end{figure}
 
 % =====================================================================
 \section{Project Structure}
@@ -222,31 +229,32 @@ Ethernet or hotspot, not eduroam & The university Wi-Fi blocks the multicast tha
 \section{Results}
 % =====================================================================
 
-We recorded a 64-second run (5,478 messages) with \texttt{ros2 bag}:
+We recorded an 87-second run (7,463 messages) with \texttt{ros2 bag}:
 \begin{itemize}
-  \item \textbf{Data rate:} 14.2\,Hz, close to the planned 14.3\,Hz.
-  \item \textbf{Ultrasonic:} steady at about 0.48\,m, dropping to 0.05\,m when an object passed in front.
-  \item \textbf{Motor:} about 124\,RPM, within the datasheet range of 120--126.6\,RPM.
-  \item \textbf{Gyro:} about 0\,rad/s at rest, with clear peaks up to 2.9\,rad/s when turned by hand.
+  \item \textbf{Data rate:} 14.3\,Hz, matching the 70\,ms Arduino cycle.
+  \item \textbf{Ultrasonic:} steady around 0.44\,m, dropping to 0.08--0.10\,m when an object passed in front.
+  \item \textbf{Motor:} symmetric $\pm 124$\,RPM forward and reverse, within the 120--126.6\,RPM datasheet range.
+  \item \textbf{IMU:} flat orientation with zero dropouts, showing clear rotation peaks when turned by hand.
+  \item \textbf{Odometry:} started at $(0,\,0)$\,m, drove forward, and returned near the origin in reverse.
 \end{itemize}
 
-Motor speed in Figure~\ref{fig:telemetry} is rescaled from the recorded \texttt{/motor/rpm} topic to 768 ticks/rev (the initial bag was recorded before updating \texttt{ticks\_per\_rev} and adding 100\,Hz gyro integration; a fresh bag with the final setup is recorded for the defense).
+\subsection*{Visualization and Plotting}
 
-In RViz2 (\texttt{sensor\_view.rviz}), \texttt{Fixed Frame} is set to \texttt{odom} with the camera tracking \texttt{base\_link}, displaying the TF2 axes, the \texttt{/odom} arrow trail, and the 55$^\circ$ \texttt{/ultrasonic} range cone. For live 1D time-series curves of IMU angular velocity, ultrasonic distance, and motor RPM, \texttt{rqt\_plot} runs alongside RViz2 inside the same \texttt{humble-desktop} Docker image.
+For live visualization, RViz2 shows the 3D robot frames, odometry path and ultrasonic cone, while \texttt{rqt\_plot} runs alongside it to display live time-series curves of the sensor signals. The telemetry plot in Figure~\ref{fig:telemetry} was generated offline by reading the recorded \texttt{ros2 bag} file with a Python script and plotting the data with \texttt{matplotlib}.
 
 \begin{figure}[htbp]
 \centering
 \begin{minipage}[b]{0.62\textwidth}
   \centering
   \includegraphics[width=\textwidth]{figures/bag_telemetry.png}
-  \caption{Recorded distance, motor speed (768 ticks/rev) and rotation speed.}
+  \caption{Recorded distance, forward/reverse motor speed and rotation speed.}
   \label{fig:telemetry}
 \end{minipage}
 \hfill
 \begin{minipage}[b]{0.35\textwidth}
   \centering
   \includegraphics[width=\textwidth]{figures/rviz_cone.png}
-  \caption{Ultrasonic cone in RViz2, shown with the earlier $15^\circ$ beam setting.}
+  \caption{Live RViz2 view with the $55^\circ$ ultrasonic cone and odometry trail.}
   \label{fig:cone}
 \end{minipage}
 \end{figure}
