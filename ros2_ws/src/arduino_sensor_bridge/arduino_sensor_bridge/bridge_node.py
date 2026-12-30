@@ -30,7 +30,7 @@ class BridgeNode(Node):
     def __init__(self):
         super().__init__('arduino_bridge')
 
-        # Single source of truth for parameters (override via CLI or launch if needed)
+        # Paramters initialization
         self.declare_parameter('serial_port', '/dev/ttyACM0')
         self.declare_parameter('baud_rate', 115200)
         self.declare_parameter('wheel_radius', 0.033)   # [m]
@@ -109,7 +109,7 @@ class BridgeNode(Node):
         imu_ok = all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz, imu_yaw))
         stamp = self.get_clock().now().to_msg()
 
-        # 1. Ultrasonic (/ultrasonic, sensor_msgs/Range — REP-117)
+        # 1. Ultrasonic (/ultrasonic, sensor_msgs/Range)
         rng = Range()
         rng.header.stamp = stamp
         rng.header.frame_id = 'ultrasonic_link'
@@ -170,7 +170,7 @@ class BridgeNode(Node):
         self.rpm_pub.publish(Float32(data=float(rpm)))
         self.angle_pub.publish(Float32(data=float(angle_deg)))
 
-        # 5. 2D Dead-Reckoning (ROBa Lecture 6, Slide 45 midpoint integration)
+        # 5. 2D Dead-Reckoning 
         ds = d_ticks * self.m_per_tick
 
         if imu_ok and self.prev_yaw is not None:
@@ -189,7 +189,7 @@ class BridgeNode(Node):
         wz = dtheta / dt
         qz, qw = math.sin(0.5 * self.yaw), math.cos(0.5 * self.yaw)
 
-        # 6. Publish Odometry (/odom) and dynamic TF (odom -> base_link)
+        # 6. Publish Odometry (/odom) 
         odom = Odometry()
         odom.header.stamp = stamp
         odom.header.frame_id = 'odom'
