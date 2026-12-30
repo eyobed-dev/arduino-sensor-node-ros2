@@ -34,7 +34,31 @@ ros2 launch arduino_sensor_bridge bringup.launch.py
 - `/motor/angle_deg` (`std_msgs/Float32`) — cumulative output shaft angle in degrees
 - `/tf`, `/tf_static` — `odom → base_link → {imu_link, ultrasonic_link}`
 
-## 5. Defense Backup (`ros2 bag`)
+## 5. Visualize Live Data (Laptop)
+Make sure your laptop and Raspberry Pi are on the same Ethernet link (`10.42.0.x`, matching `fastdds_eth.xml`) or hotspot.
+
+**3D View (RViz2 — TF frames, `/odom` trail, 55° `/ultrasonic` cone):**
 ```bash
-ros2 bag record /ultrasonic /imu/data_raw /odom /motor/rpm /motor/angle_deg /tf /tf_static -o defense_backup
+./run_rviz2.sh
+```
+
+**Live 1D Plots (`rqt_plot` — motor RPM, ultrasonic range, IMU gyro Z):**
+```bash
+docker run --rm -it --net=host -e DISPLAY="${DISPLAY:-:0}" -e QT_X11_NO_MITSHM=1 \
+  -e FASTRTPS_DEFAULT_PROFILES_FILE=/fastdds_eth.xml \
+  -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
+  -v "$(pwd)/fastdds_eth.xml:/fastdds_eth.xml:ro" \
+  osrf/ros:humble-desktop \
+  ros2 run rqt_plot rqt_plot /motor/rpm/data /ultrasonic/range /imu/data_raw/angular_velocity/z
+```
+
+## 6. Recording (`ros2 bag`)
+**Record:**
+```bash
+ros2 bag record /ultrasonic /imu/data_raw /odom /motor/rpm /motor/angle_deg /tf /tf_static -o recording
+```
+
+**Replay offline into RViz2** *(stop `bringup.launch.py` first)*:
+```bash
+ros2 bag play recording --loop
 ```
