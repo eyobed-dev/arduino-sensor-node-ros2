@@ -3,8 +3,8 @@
 <package format="3">
   <name>arduino_sensor_bridge</name>
   <version>0.1.0</version>
-  <description>The greatest ROBa project of 2026.</description>
-  <maintainer email="xnuriey00@fit.vutbr.cz">The team</maintainer>
+  <description>ROS 2 bridge node for Arduino Mega 2560 (encoder, SRF08 ultrasonic, MinIMU-9 v5 IMU).</description>
+  <maintainer email="eyobed-dev@users.noreply.github.com">Eyobed Awel Nuri</maintainer>
   <license>MIT</license>
 
   <exec_depend>rclpy</exec_depend>
@@ -16,8 +16,6 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>python3-serial</exec_depend>
-
-  <test_depend>python3-pytest</test_depend>
 
   <export>
     <build_type>ament_python</build_type>

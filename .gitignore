@@ -9,8 +9,10 @@ __pycache__/
 *.pyo
 *.egg-info/
 
-# ROS 2 bags & editor files
-*.db3
-*.mcap
+# Editor & temporary LaTeX files
 .vscode/
 .DS_Store
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc

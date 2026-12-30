@@ -16,9 +16,9 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-    maintainer='The team',
-    maintainer_email='xnuriey00@fit.vutbr.cz',
-    description='The greatest ROBa project of 2026.',
+    maintainer='Eyobed Awel Nuri',
+    maintainer_email='eyobed-dev@users.noreply.github.com',
+    description='ROS 2 bridge node for Arduino Mega 2560 (encoder, SRF08 ultrasonic, MinIMU-9 v5 IMU).',
     license='MIT',
     entry_points={
         'console_scripts': [

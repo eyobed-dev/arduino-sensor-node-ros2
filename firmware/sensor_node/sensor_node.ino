@@ -1,17 +1,18 @@
 // ============================================================================
 // Arduino Mega 2560 Sensor Node for ROS 2
 // ============================================================================
-// Reads:
-//   1. One quadrature wheel encoder  (Channel A -> D2, Channel B -> D4)
-//   2. One Devantech SRF08 ultrasonic (I2C: SDA -> D20, SCL -> D21, 5V, GND)
-//   3. One Pololu MinIMU-9 v5 IMU     (I2C: SDA -> D20, SCL -> D21, VIN -> 5V, GND)
+// Hardware:
+//   1. Nexus Robot 16002 encoder      (Ch A -> D2 [INT4], Ch B -> D4)
+//   2. Devantech SRF08 ultrasonic     (I2C 0x70: SDA/SCL near AREF, 5V, GND)
+//   3. Pololu MinIMU-9 v5 (LSM6DS33)  (I2C 0x6B: D20 SDA, D21 SCL, 5V, GND)
 //
 // Required Arduino Library:
-//   - "LSM6" by Pololu (install via Arduino IDE -> Sketch -> Include Library -> Manage Libraries)
+//   - "LSM6" by Pololu (Arduino IDE -> Library Manager)
 //
-// Sends one CSV line over USB Serial every 70 ms (~14 Hz) at 115200 baud:
-//   t_ms,enc,dist_m,ax,ay,az,gx,gy,gz,yaw_rad (IMU fields are nan if IMU failed)
-// Gyro Z is integrated at 100 Hz (every 10 ms) into cumulative yaw_rad.
+// Serial output every 70 ms (~14.3 Hz) at 115200 baud:
+//   t_ms,enc,dist_m,ax,ay,az,gx,gy,gz,yaw_rad
+//   - dist_m: distance [m], -1.0 if valid ping got no echo, NAN on I2C fault
+//   - IMU fields & yaw_rad: NAN if IMU failed to initialize
 // ============================================================================
 
 #include <Wire.h>
@@ -19,53 +20,50 @@
 
 // --- Pin definitions ---
 const int ENCODER_PIN_A = 2;   // Hardware interrupt pin INT4 on Arduino Mega 2560
-const int ENCODER_PIN_B = 4;   // Direction pin for quadrature encoder
+const int ENCODER_PIN_B = 4;   // Quadrature direction pin
 
 // --- Devantech SRF08 Ultrasonic (I2C) ---
-// Default 8-bit address in SRF08 datasheet is 0xE0 -> 7-bit Arduino Wire address is 0x70
-const uint8_t SRF08_ADDR = 0x70;
-const uint8_t SRF08_CMD_REG = 0x00;
+// Datasheet 8-bit address 0xE0 -> 7-bit Arduino Wire address 0x70
+const uint8_t SRF08_ADDR      = 0x70;
+const uint8_t SRF08_CMD_REG   = 0x00;
 const uint8_t SRF08_RANGE_REG = 0x02;
-const uint8_t SRF08_CMD_CM = 0x51;  // Start ranging in centimeters
+const uint8_t SRF08_CMD_CM    = 0x51;  // Ranging mode: result in centimeters
 
-// --- Pololu LSM6 IMU object ---
+// --- Pololu LSM6 IMU ---
 LSM6 imu;
 bool imuReady = false;
 
-// Stationary gyro bias offsets (measured automatically in setup() while still)
+// Stationary gyro bias offsets (measured in setup() while board is still)
 float gyroBiasX = 0.0;
 float gyroBiasY = 0.0;
 float gyroBiasZ = 0.0;
 
-// Conversion factors from LSM6 enableDefault() raw values to SI units:
-//   Accelerometer default (+/-2g):      0.061 mg/LSB  -> m/s^2
-//   Gyroscope default (+/-245 deg/s):   8.75 mdps/LSB -> rad/s
-const float GRAVITY_M_S2 = 9.80665;
+// LSM6 enableDefault() sensitivities: +/-2g (0.061 mg/LSB), +/-245 dps (8.75 mdps/LSB)
+const float GRAVITY_M_S2      = 9.80665;
 const float ACCEL_RAW_TO_M_S2 = 0.000061 * GRAVITY_M_S2;
-const float GYRO_RAW_TO_RAD_S = 0.00875 * DEG_TO_RAD;  // DEG_TO_RAD is built into Arduino
+const float GYRO_RAW_TO_RAD_S = 0.00875 * DEG_TO_RAD;
 
-// --- Timing ---
-// Gyro is integrated at 100 Hz (10 ms, matching LSM6DS33's 104 Hz default ODR).
-// Full packet + SRF08 ultrasonic cycle runs every 70 ms (> 65 ms SRF08 ranging time).
+// --- Dual-rate loop timing ---
+// Gyro integrated at 100 Hz (10 ms, matching LSM6DS33's 104 Hz default ODR).
+// SRF08 + full CSV frame run every 70 ms (> 65 ms SRF08 acoustic settle time).
 const unsigned long GYRO_INTERVAL_MS    = 10;
 const unsigned long PUBLISH_INTERVAL_MS = 70;
 unsigned long lastGyroTimeMs    = 0;
 unsigned long lastPublishTimeMs = 0;
-float integratedYawRad          = 0.0;  // Cumulative heading angle [rad]
+float integratedYawRad          = 0.0;  // Cumulative gyro Z angle [rad]
 
-// --- Encoder tick counter (volatile because it changes inside an interrupt) ---
+// --- Encoder tick counter (volatile: updated inside ISR) ---
 volatile long encoderTicks = 0;
 
-// ============================================================================
-// Interrupt Service Routine (ISR): runs every time Encoder Channel A rises
-// ============================================================================
 void onEncoderPulse() {
   if (digitalRead(ENCODER_PIN_B) == HIGH) encoderTicks++;
   else encoderTicks--;
 }
 
 // ============================================================================
-// SRF08 Helpers: trigger a new measurement, and read the finished result
+// SRF08 I2C helpers
+// Avoids pulseIn() echo-wait blocking by triggering on cycle k and reading on k+1.
+// Returns: distance [m], -1.0 if valid ACK but no echo (0 cm), NAN on I2C fault.
 // ============================================================================
 void triggerSrf08() {
   Wire.beginTransmission(SRF08_ADDR);
@@ -78,11 +76,11 @@ float readSrf08Meters() {
   Wire.beginTransmission(SRF08_ADDR);
   Wire.write(SRF08_RANGE_REG);
   if (Wire.endTransmission(false) != 0) {
-    return -1.0;  // I2C error
+    return NAN;  // I2C NACK / unplugged sensor (Pi publishes REP-117 NaN)
   }
 
   if (Wire.requestFrom(SRF08_ADDR, (uint8_t)2) != 2) {
-    return -1.0;
+    return NAN;  // Incomplete I2C read
   }
 
   uint8_t highByte = Wire.read();
@@ -90,17 +88,19 @@ float readSrf08Meters() {
   uint16_t rangeCm = ((uint16_t)highByte << 8) | lowByte;
 
   if (rangeCm == 0) {
-    return -1.0;  // Out of range / no echo (Pi maps this to +inf per REP-117)
+    return -1.0;  // Sensor healthy, no echo within 6 m (Pi publishes REP-117 +inf)
   }
 
   return rangeCm / 100.0;
 }
 
 // ============================================================================
-// Helper: measure stationary gyro bias over ~1 second (keep robot still!)
+// Stationary gyro bias calibration (100 samples x 10 ms = ~1 s at ~100 Hz)
+// Matches LSM6DS33's 104 Hz ODR so each sample is fresh (no duplicates).
+// Keep the IMU stationary on startup/reset!
 // ============================================================================
 void calibrateGyroBias() {
-  const int NUM_SAMPLES = 200;
+  const int NUM_SAMPLES = 100;
   long sumX = 0;
   long sumY = 0;
   long sumZ = 0;
@@ -112,7 +112,7 @@ void calibrateGyroBias() {
     sumX += imu.g.x;
     sumY += imu.g.y;
     sumZ += imu.g.z;
-    delay(5);
+    delay(10);
   }
 
   gyroBiasX = ((float)sumX / NUM_SAMPLES) * GYRO_RAW_TO_RAD_S;
@@ -120,41 +120,32 @@ void calibrateGyroBias() {
   gyroBiasZ = ((float)sumZ / NUM_SAMPLES) * GYRO_RAW_TO_RAD_S;
 }
 
-// ============================================================================
-// Arduino setup(): runs once on power-up or reset
-// ============================================================================
 void setup() {
   Serial.begin(115200);
   Wire.begin();
   Wire.setWireTimeout(3000, true);  // 3 ms timeout + auto-reset prevents I2C lockup
 
-  // Initialize the Pololu MinIMU-9 v5 (LSM6DS33 at 0x6B)
   if (imu.init()) {
     imu.enableDefault();
     imuReady = true;
-    calibrateGyroBias();  // Keep IMU stationary for 1 second on startup
+    calibrateGyroBias();
   } else {
     imuReady = false;
   }
 
-  // Set up encoder pins and attach hardware interrupt on Channel A
   pinMode(ENCODER_PIN_A, INPUT_PULLUP);
   pinMode(ENCODER_PIN_B, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(ENCODER_PIN_A), onEncoderPulse, RISING);
 
-  // Trigger the first SRF08 ping so it is ready 70 ms later
   triggerSrf08();
-  lastGyroTimeMs = millis();
+  lastGyroTimeMs    = millis();
   lastPublishTimeMs = millis();
 }
 
-// ============================================================================
-// Arduino loop(): runs continuously
-// ============================================================================
 void loop() {
   unsigned long currentTimeMs = millis();
 
-  // 1. High-rate gyro integration (100 Hz / every 10 ms), decoupled from SRF08
+  // 1. High-rate gyro integration (100 Hz), decoupled from 70 ms SRF08 cycle
   if (imuReady && (currentTimeMs - lastGyroTimeMs >= GYRO_INTERVAL_MS)) {
     float dtSec = (currentTimeMs - lastGyroTimeMs) / 1000.0;
     lastGyroTimeMs = currentTimeMs;
@@ -163,18 +154,17 @@ void loop() {
     integratedYawRad += gz * dtSec;
   }
 
-  // 2. Publish full sensor frame + re-trigger SRF08 every 70 ms (~14 Hz)
+  // 2. Publish full sensor frame + re-trigger SRF08 every 70 ms (~14.3 Hz)
   if (currentTimeMs - lastPublishTimeMs < PUBLISH_INTERVAL_MS) {
     return;
   }
   lastPublishTimeMs = currentTimeMs;
 
-  // Safely copy the volatile encoder tick count while interrupts are paused
+  // Atomic copy of volatile 32-bit encoder counter
   noInterrupts();
   long currentEncoderTicks = encoderTicks;
   interrupts();
 
-  // Read IMU values in SI units (leave as NAN if IMU failed to initialize)
   float accelX = NAN, accelY = NAN, accelZ = NAN;
   float gyroX  = NAN, gyroY  = NAN, gyroZ  = NAN;
   float yawOut = NAN;
@@ -190,11 +180,11 @@ void loop() {
     yawOut = integratedYawRad;
   }
 
-  // Read the SRF08 ping triggered 70 ms ago, then start the next ping (zero blocking!)
+  // Read SRF08 result from ping triggered 70 ms ago, then start the next ping
   float ultrasonicMeters = readSrf08Meters();
   triggerSrf08();
 
-  // Send 10 values: t_ms,enc,dist_m,ax,ay,az,gx,gy,gz,yaw_rad
+  // Emit 10-field CSV: t_ms,enc,dist_m,ax,ay,az,gx,gy,gz,yaw_rad
   Serial.print(currentTimeMs);
   Serial.print(",");
   Serial.print(currentEncoderTicks);
