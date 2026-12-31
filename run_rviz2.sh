@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
+# File:    run_rviz2.sh
+# Project: Arduino Sensor Node for ROS 2 (ROBa, FIT BUT)
+# Authors: Eyobed Awel Nuri, Adar Otineo, Kapembwa Mupundu
+# Brief:   Enables local X11 access for Docker, then launches RViz2 inside a
+#          ROS 2 Humble container pinned to the Ethernet interface.
+
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RVIZ_CFG="${SCRIPT_DIR}/ros2_ws/src/arduino_sensor_bridge/rviz/sensor_view.rviz"
 DDS_CFG="${SCRIPT_DIR}/fastdds_eth.xml"
 
-# Allow local Docker containers to open GUI windows on X11/XWayland
+# Grant local Docker containers access to the X11/XWayland display before launch.
 xhost +local:docker >/dev/null 2>&1 || true
 
-# Optional GPU passthrough for smooth RViz2 OpenGL rendering
+# Pass through /dev/dri when available so RViz2 uses hardware OpenGL.
 DRI_ARGS=()
 if [ -d /dev/dri ]; then
   DRI_ARGS=(--device=/dev/dri:/dev/dri)

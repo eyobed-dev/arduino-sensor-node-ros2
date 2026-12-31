@@ -1,15 +1,9 @@
-"""ROS 2 bridge node for Arduino Mega 2560 (encoder + SRF08 ultrasonic + MinIMU-9 v5).
-
-Serial CSV input (10 comma-separated fields @ 115200 baud, ~14.3 Hz):
-    t_ms,enc,dist_m,ax,ay,az,gx,gy,gz,yaw_rad
-
-Published topics:
-    /ultrasonic      (sensor_msgs/Range)  — REP-117 (NaN=fault, +inf=clear, -inf=<min)
-    /imu/data_raw    (sensor_msgs/Imu)    — 6-DoF accel & gyro in SI units (suppressed if NaN)
-    /odom            (nav_msgs/Odometry)  — 2D dead-reckoning (encoder + 100 Hz gyro yaw)
-    /motor/rpm       (std_msgs/Float32)   — output shaft speed [RPM]
-    /motor/angle_deg (std_msgs/Float32)   — cumulative output shaft angle [deg]
-    /tf, /tf_static  (odom -> base_link -> {imu_link, ultrasonic_link})
+"""
+File:    bridge_node.py
+Project: Arduino Sensor Node for ROS 2 (ROBa, FIT BUT)
+Authors: Eyobed Awel Nuri, Adar Otineo, Kapembwa Mupundu
+Brief:   Reads CSV lines from the Arduino, then computes odometry and motor
+         speed before publishing ROS 2 sensor topics and TF2 transforms.
 """
 
 import math
@@ -25,16 +19,15 @@ from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
 
 class BridgeNode(Node):
-    """Reads CSV sensor frames from Arduino Mega 2560 and publishes ROS 2 topics & TF."""
+    """Parses Mega CSV frames and publishes standard ROS 2 topics and TF2 frames."""
 
     def __init__(self):
         super().__init__('arduino_bridge')
 
-        # Paramters initialization
         self.declare_parameter('serial_port', '/dev/ttyACM0')
         self.declare_parameter('baud_rate', 115200)
         self.declare_parameter('wheel_radius', 0.033)   # [m]
-        self.declare_parameter('ticks_per_rev', 768.0)  # Nexus Robot 16002: 12 PPR * 64:1
+        self.declare_parameter('ticks_per_rev', 768.0)  # 12 PPR * 64:1 gearbox
 
         port = str(self.get_parameter('serial_port').value)
         baud = int(self.get_parameter('baud_rate').value)
@@ -42,7 +35,6 @@ class BridgeNode(Node):
         self.ticks_per_rev = float(self.get_parameter('ticks_per_rev').value)
         self.m_per_tick = (2.0 * math.pi * wheel_radius) / self.ticks_per_rev
 
-        # Publishers & TF2 broadcasters
         self.imu_pub = self.create_publisher(Imu, 'imu/data_raw', 10)
         self.range_pub = self.create_publisher(Range, 'ultrasonic', 10)
         self.odom_pub = self.create_publisher(Odometry, 'odom', 10)
@@ -51,7 +43,6 @@ class BridgeNode(Node):
         self.tf_pub = TransformBroadcaster(self)
         self._publish_static_transforms()
 
-        # Dead-reckoning state
         self.x = 0.0
         self.y = 0.0
         self.yaw = 0.0
@@ -59,13 +50,14 @@ class BridgeNode(Node):
         self.prev_t_ms = None
         self.prev_yaw = None
 
+        # Open the serial port, then clear any stale bytes left in the OS buffer.
         self.ser = serial.Serial(port, baud, timeout=0.01)
-        self.ser.reset_input_buffer()  # Drop stale OS buffer backlog on startup/respawn
+        self.ser.reset_input_buffer()
         self.get_logger().info(f'Reading Arduino Mega on {port} @ {baud} baud')
         self.create_timer(0.01, self.read_serial)
 
     def _publish_static_transforms(self):
-        """Publish fixed sensor mounting offsets once on /tf_static."""
+        """Publish the fixed IMU and ultrasonic offsets once on /tf_static."""
         self.static_tf_pub = StaticTransformBroadcaster(self)
         stamp = self.get_clock().now().to_msg()
 
@@ -93,7 +85,7 @@ class BridgeNode(Node):
                 self._process_line(line)
 
     def _process_line(self, line: str):
-        """Parse one 10-field CSV line and publish all ROS 2 messages."""
+        """Parse one 10-field CSV line, then publish all ROS 2 messages."""
         parts = line.split(',')
         if len(parts) != 10:
             return
@@ -109,14 +101,14 @@ class BridgeNode(Node):
         imu_ok = all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz, imu_yaw))
         stamp = self.get_clock().now().to_msg()
 
-        # 1. Ultrasonic (/ultrasonic, sensor_msgs/Range)
+        # Publish ultrasonic distance using REP-117 semantics (NaN, +inf, -inf).
         rng = Range()
         rng.header.stamp = stamp
         rng.header.frame_id = 'ultrasonic_link'
         rng.radiation_type = Range.ULTRASOUND
-        rng.field_of_view = 0.96  # Devantech SRF08 (~55 deg)
-        rng.min_range = 0.03      # 3 cm
-        rng.max_range = 6.0       # 6 m
+        rng.field_of_view = 0.96  # ~55 deg (SRF08)
+        rng.min_range = 0.03      # [m]
+        rng.max_range = 6.0       # [m]
 
         if math.isnan(dist_m):
             rng.range = float('nan')
@@ -132,12 +124,12 @@ class BridgeNode(Node):
             rng.range = dist_m
         self.range_pub.publish(rng)
 
-        # 2. IMU (/imu/data_raw, sensor_msgs/Imu)
+        # Publish IMU data only when the sensor returns valid finite numbers.
         if imu_ok:
             imu = Imu()
             imu.header.stamp = stamp
             imu.header.frame_id = 'imu_link'
-            imu.orientation_covariance[0] = -1.0  # Raw 6-DoF IMU (no orientation estimate)
+            imu.orientation_covariance[0] = -1.0  # orientation not provided
             imu.angular_velocity.x = gx
             imu.angular_velocity.y = gy
             imu.angular_velocity.z = gz
@@ -151,7 +143,7 @@ class BridgeNode(Node):
                 throttle_duration_sec=5.0,
             )
 
-        # 3. Exact dt from Arduino Mega's millisecond clock (guards first frame & reboots)
+        # Store the baseline on the first frame, or reset it after an Arduino reboot.
         if self.prev_t_ms is None or not (0 < t_ms - self.prev_t_ms <= 2000):
             self.prev_t_ms = t_ms
             self.prev_enc = enc
@@ -164,13 +156,12 @@ class BridgeNode(Node):
         d_ticks = enc - self.prev_enc
         self.prev_enc = enc
 
-        # 4. Motor RPM and cumulative output shaft angle [deg]
         rpm = ((d_ticks / self.ticks_per_rev) / dt) * 60.0
         angle_deg = (enc / self.ticks_per_rev) * 360.0
         self.rpm_pub.publish(Float32(data=float(rpm)))
         self.angle_pub.publish(Float32(data=float(angle_deg)))
 
-        # 5. 2D Dead-Reckoning 
+        # Update 2D pose with midpoint integration, then wrap yaw into [-pi, pi].
         ds = d_ticks * self.m_per_tick
 
         if imu_ok and self.prev_yaw is not None:
@@ -189,7 +180,7 @@ class BridgeNode(Node):
         wz = dtheta / dt
         qz, qw = math.sin(0.5 * self.yaw), math.cos(0.5 * self.yaw)
 
-        # 6. Publish Odometry (/odom) 
+        # Publish /odom, then broadcast the matching odom -> base_link transform.
         odom = Odometry()
         odom.header.stamp = stamp
         odom.header.frame_id = 'odom'

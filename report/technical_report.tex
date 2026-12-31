@@ -271,7 +271,7 @@ For live visualization, RViz2 shows the 3D robot frames, odometry path and ultra
   \item \textbf{One motor:} the robot cannot steer or drive itself yet. The next step is a motor driver, a second encoder and a \texttt{/cmd\_vel} input.
 \end{itemize}
 
-The project connects three sensors to ROS~2 through a simple and reliable chain. The Arduino measures, the Raspberry Pi calculates and publishes, and RViz2 shows the result live.
+Within these limits, the node meets its goal that is, all three sensors stream their data into ROS~2 at 14.3\,Hz with SI units, coordinate frames and live RViz2 playback. The students would like to acknowledge the utilization of a modern LLM to assist with the implementation.
 
 \begin{thebibliography}{9}
 \bibitem{rep103} ROS Enhancement Proposal 103: \emph{Standard Units of Measure and Coordinate Conventions}. \url{https://www.ros.org/reps/rep-0103.html}
